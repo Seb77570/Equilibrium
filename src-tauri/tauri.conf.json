@@ -18,7 +18,7 @@
         "width": 1200,
         "height": 800,
         "resizable": true,
-        "transparent": true,
+        "transparent": false,
         "dragDropEnabled": false,
         "additionalBrowserArgs": "--allow-running-insecure-content --disable-features=SameSiteByDefaultCookies,CookiesWithoutSameSiteMustBeSecure,PartitionedCookies,ThirdPartyStoragePartitioning,msSameSiteCookieBlock,AutoupgradeMixedContent,BlockInsecurePrivateNetworkRequests"
       }
