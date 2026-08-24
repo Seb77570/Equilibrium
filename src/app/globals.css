@@ -77,20 +77,20 @@ body {
   initial-value: 0deg;
 }
 .ai-ring-done {
-  outline: 1px solid rgba(255, 255, 255, var(--ai-ring-alpha, 0.28));
+  outline: 2px solid rgba(255, 255, 255, var(--ai-ring-alpha, 0.55));
   outline-offset: 0;
 }
 .ai-ring-working {
   position: relative;
-  outline: 1px solid rgba(255, 255, 255, calc(var(--ai-ring-alpha, 0.28) * 0.45));
+  outline: 2px solid rgba(255, 255, 255, calc(var(--ai-ring-alpha, 0.55) * 0.35));
   outline-offset: 0;
 }
 .ai-ring-working::before {
   content: '';
   position: absolute;
-  inset: -1px;
+  inset: -2px;
   border-radius: inherit;
-  padding: 1px;
+  padding: 2px;
   pointer-events: none;
   background: conic-gradient(
     from var(--ai-ring-angle),
@@ -105,7 +105,7 @@ body {
   animation: ai-ring-spin 2.2s linear infinite;
 }
 .ai-ring-subtle {
-  --ai-ring-alpha: 0.18;
+  --ai-ring-alpha: 0.35;
   --ai-ring-glow: 0.6;
 }
 @keyframes ai-ring-spin {
