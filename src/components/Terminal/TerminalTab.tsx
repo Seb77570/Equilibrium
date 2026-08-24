@@ -49,6 +49,31 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
     if (!entry.opened) {
       entry.term.open(entry.wrapper);
       entry.opened = true;
+      // Canvas renderer — must be loaded AFTER open(), it needs the screen
+      // element to exist.
+      //
+      // The default DOM renderer lays each row out as HTML and lets the
+      // browser place the glyphs; when the resulting width misses the
+      // character grid (any glyph the font draws at a different advance —
+      // ⚠, box drawing, accents), xterm squeezes the row back with a
+      // transform: scaleX(...). That non-integer scale lands letters on
+      // half-pixels, which is what produced the ghost glyphs ("vérifierr"),
+      // the strike-through lines and the random offsets. Canvas draws each
+      // cell clipped to its own box, so no row is ever stretched.
+      //
+      // Imported dynamically because the addon's bundle touches `self` at
+      // module scope, which crashes Next's static prerender. Failing to load
+      // is not fatal: xterm keeps the DOM renderer.
+      import('@xterm/addon-canvas')
+        .then(({ CanvasAddon }) => {
+          try {
+            entry.term.loadAddon(new CanvasAddon());
+            entry.term.refresh(0, Math.max(0, entry.term.rows - 1));
+          } catch (e) {
+            console.error('[equil] canvas renderer refused, staying on DOM:', e);
+          }
+        })
+        .catch((e) => console.error('[equil] canvas renderer unavailable:', e));
     }
 
     // Renderer kick on EVERY mount (first open, tab switches, split moves —

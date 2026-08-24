@@ -1,5 +1,9 @@
 import { Terminal, IDisposable } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
+// Type-only import: the fit addon's bundle is a UMD wrapper that touches
+// `self` at module scope, which crashes Next's static prerender. It is
+// required lazily below instead — getOrCreateTerminalEntry only ever runs in
+// the browser, so the module is never evaluated on the server.
+import type { FitAddon } from '@xterm/addon-fit';
 
 // Persistent xterm registry, keyed by tab id.
 //
@@ -72,7 +76,8 @@ export function getOrCreateTerminalEntry(id: string, shell?: string): TerminalEn
       brightBlack: '#666666',
     },
   });
-  const fitAddon = new FitAddon();
+  const { FitAddon } = require('@xterm/addon-fit') as typeof import('@xterm/addon-fit');
+  const fitAddon: FitAddon = new FitAddon();
   term.loadAddon(fitAddon);
 
   const entry: TerminalEntry = {
