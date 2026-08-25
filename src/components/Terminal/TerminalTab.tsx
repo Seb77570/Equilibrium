@@ -236,10 +236,30 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
     // the static "esc to interrupt" hint, sent just once, was undetectable).
     // Idle screens carry no spinner glyph → no false positives. We also accept
     // the literal "interrupt" word as a secondary trigger (belt-and-suspenders).
+    //
+    // One sighting is NOT enough. Claude's idle UI already carries those
+    // glyphs, so anything that makes the TUI repaint itself — switching tabs
+    // (the pane unmounts one terminal and mounts the other), returning to the
+    // window, resizing a split — replays them once, and that used to light up
+    // the whole working → finished cycle on a session doing nothing at all.
+    // A repaint is one isolated burst; a real spinner ticks at a steady beat.
+    // So we look at the CADENCE: only sightings spaced like animation frames
+    // count, and it takes GAPS_TO_CONFIRM of them in a row to believe it.
+    // Two tab switches a second apart can produce two sightings, never three
+    // at spinner tempo.
     const SPINNER = /[✠-❏]/; // dingbat stars/asterisks (✶ ✻ ✽ ✢ …)
+    const GAP_MIN = 100;       // below this it is the same frame, split across chunks
+    const GAP_MAX = 900;       // above this the beat is broken — not an animation
+    const GAPS_TO_CONFIRM = 2; // two well-spaced gaps = three sightings in tempo
+    const MIN_WORK_MS = 1200;  // shorter than this never earns a "finished" ring
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
     let agentCarry = '';
     let agentWorking = false;
+    let agentPrevHitAt = 0;
+    let agentGaps = 0;
+    let agentStreakStartAt = 0;
+    let agentWorkStartedAt = 0;
+    let agentLastHitAt = 0;
     let agentIdleTimer: ReturnType<typeof setTimeout> | undefined;
     // Clear the "unread" notification dot — the user is interacting with /
     // looking at this conversation.
@@ -251,8 +271,25 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
       const combined = stripAnsi(agentCarry + data);
       agentCarry = data.slice(-16);
       if (!SPINNER.test(combined) && !combined.toLowerCase().includes('interrupt')) return;
+      const now = Date.now();
+      agentLastHitAt = now;
       if (!agentWorking) {
+        const gap = now - agentPrevHitAt;
+        // Same frame arriving in several chunks: not a new beat, ignore it
+        // entirely (keeping the previous timestamp) so a fast stream still
+        // measures its gaps against real frames.
+        if (agentPrevHitAt && gap < GAP_MIN) return;
+        if (agentPrevHitAt && gap <= GAP_MAX) {
+          if (agentGaps === 0) agentStreakStartAt = agentPrevHitAt;
+          agentGaps += 1;
+        } else {
+          agentGaps = 0;
+        }
+        agentPrevHitAt = now;
+        if (agentGaps < GAPS_TO_CONFIRM) return;
         agentWorking = true;
+        // Count the work from the streak's first frame, not from here.
+        agentWorkStartedAt = agentStreakStartAt;
         useWorkspaceStore.getState().setAgentStatus(agentSessionId, 'working');
         // New activity supersedes any pending "finished" notification.
         useWorkspaceStore.getState().setAgentUnread(agentSessionId, false);
@@ -260,9 +297,14 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
       if (agentIdleTimer) clearTimeout(agentIdleTimer);
       agentIdleTimer = setTimeout(() => {
         agentWorking = false;
+        agentPrevHitAt = 0;
+        agentGaps = 0;
         useWorkspaceStore.getState().setAgentStatus(agentSessionId, 'idle');
-        // Claude just finished → raise the unread dot until the user looks.
-        useWorkspaceStore.getState().setAgentUnread(agentSessionId, true);
+        // Claude just finished → raise the unread ring until the user looks.
+        // A burst too short to be real work leaves no ring behind.
+        if (agentLastHitAt - agentWorkStartedAt >= MIN_WORK_MS) {
+          useWorkspaceStore.getState().setAgentUnread(agentSessionId, true);
+        }
       }, 1500);
     };
 
