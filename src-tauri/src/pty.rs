@@ -45,6 +45,48 @@ pub struct PtySession {
 // that matters; this caps memory at ~256 KB per live terminal.
 const OUTPUT_LOG_CAP: usize = 256 * 1024;
 
+/// Decode everything complete in `pending`, leaving a truncated trailing
+/// character in place for the next read to finish.
+///
+/// The PTY hands out arbitrary byte slices, so a 2-4 byte character — é, the
+/// box-drawing rules Claude's tables are made of, ✅, any emoji — straddles a
+/// read boundary every few KB of output. Decoding each read on its own (what
+/// `from_utf8_lossy` per chunk did) turned both halves into replacement
+/// characters, which is where random wrong letters inside otherwise correct
+/// lines came from. Bytes that are genuinely invalid, rather than merely
+/// unfinished, still become U+FFFD so the stream can never stall on them.
+fn drain_utf8(pending: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(s) => {
+                out.push_str(s);
+                pending.clear();
+                return out;
+            }
+            Err(e) => {
+                let valid = e.valid_up_to();
+                if valid > 0 {
+                    // Safe: from_utf8 just told us this prefix is valid.
+                    out.push_str(std::str::from_utf8(&pending[..valid]).unwrap_or(""));
+                }
+                match e.error_len() {
+                    // Real garbage: mark it and carry on decoding the rest.
+                    Some(bad) => {
+                        pending.drain(..valid + bad);
+                        out.push('\u{FFFD}');
+                    }
+                    // Truncated character: keep its bytes for the next read.
+                    None => {
+                        pending.drain(..valid);
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Kill the child process and any descendants it spawned.
 // Critical for dev workspaces where `npm run dev` forks `node`: killing only
 // the shell leaves `node` orphaned with the dev port still bound.
@@ -217,6 +259,15 @@ pub fn spawn_terminal(
     let log_clone = output_log.clone();
     thread::spawn(move || { // reader thread
         let mut buf = [0u8; 4096];
+        // Bytes of a character that straddled the end of the last read. The
+        // PTY hands us an arbitrary byte slice, so a 2-4 byte character (é,
+        // the box-drawing rules Claude's tables are made of, ✅, any emoji)
+        // lands astride the boundary roughly once every few KB of output.
+        // Decoding each read on its own turned those halves into replacement
+        // characters and shifted everything after them, which is where the
+        // random wrong letters in otherwise correct lines came from. The tail
+        // now waits here for the rest of its bytes.
+        let mut pending: Vec<u8> = Vec::new();
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => {
@@ -246,11 +297,14 @@ pub fn spawn_terminal(
                             log.drain(..cut);
                         }
                     }
-                    let data = String::from_utf8_lossy(&buf[..n]).to_string();
-                    let _ = app_clone.emit(&format!("pty-output:{}", id_clone), PtyOutputEvent {
-                        id: id_clone.clone(),
-                        data,
-                    });
+                    pending.extend_from_slice(&buf[..n]);
+                    let data = drain_utf8(&mut pending);
+                    if !data.is_empty() {
+                        let _ = app_clone.emit(&format!("pty-output:{}", id_clone), PtyOutputEvent {
+                            id: id_clone.clone(),
+                            data,
+                        });
+                    }
                 }
                 Err(e) => {
                     eprintln!("[PTY:{}] Reader error: {}", id_clone, e);
@@ -515,4 +569,46 @@ pub fn kill_terminal(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drain_utf8;
+
+    /// The bug this file used to have: a character split across two reads.
+    #[test]
+    fn splits_across_reads_are_rejoined() {
+        let text = "Adresse client, autre état — ✅ 31/07";
+        let bytes = text.as_bytes();
+        // Every possible cut point must round-trip identically.
+        for cut in 0..bytes.len() {
+            let mut pending = Vec::new();
+            let mut out = String::new();
+            pending.extend_from_slice(&bytes[..cut]);
+            out.push_str(&drain_utf8(&mut pending));
+            pending.extend_from_slice(&bytes[cut..]);
+            out.push_str(&drain_utf8(&mut pending));
+            assert_eq!(out, text, "cut at byte {cut}");
+            assert!(pending.is_empty(), "leftover bytes for cut at {cut}");
+        }
+    }
+
+    /// A truncated tail waits instead of becoming a replacement character.
+    #[test]
+    fn truncated_tail_is_held_back() {
+        let mut pending = b"abc\xc3".to_vec(); // 'é' missing its second byte
+        assert_eq!(drain_utf8(&mut pending), "abc");
+        assert_eq!(pending, b"\xc3");
+        pending.push(0xa9);
+        assert_eq!(drain_utf8(&mut pending), "é");
+        assert!(pending.is_empty());
+    }
+
+    /// Bytes that can never form a character must not stall the stream.
+    #[test]
+    fn invalid_bytes_do_not_stall() {
+        let mut pending = b"a\xffb".to_vec();
+        assert_eq!(drain_utf8(&mut pending), "a\u{FFFD}b");
+        assert!(pending.is_empty());
+    }
 }
