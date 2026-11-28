@@ -31,6 +31,10 @@
   .seg { display: flex; background: var(--panel); border-radius: 9px; padding: 2px; }
   .seg button { font-size: 12px; padding: 5px 9px; border-radius: 7px; color: var(--dim); }
   .seg button.on { background: rgba(16,185,129,.18); color: #6ee7b7; font-weight: 600; }
+  /* Tapped, switching to that machine: lights up at once and pulses until the page changes. */
+  .seg button.going { background: rgba(251,191,36,.22); color: #fcd34d; font-weight: 600; animation: going .8s ease-in-out infinite; }
+  @keyframes going { 50% { opacity: .45; } }
+  #list.switching #rows, #list.switching .tadd { opacity: .35; pointer-events: none; transition: opacity .15s; }
   .iconbtn { font-size: 13px; padding: 7px 10px; border-radius: 9px; background: var(--panel); color: var(--dim); }
   .iconbtn.on { background: rgba(16,185,129,.18); color: #6ee7b7; }
   .back { font-size: 26px; line-height: 1; padding: 0 8px 4px 2px; color: var(--dim); }
@@ -402,9 +406,32 @@ function renderMachines(list) {
   const here = (u) => { try { return new URL(u).host === location.host; } catch { return false; } };
   box.innerHTML = list.map((m, i) =>
     `<button data-i="${i}" class="${here(m.url) ? 'on' : ''}">${esc(m.name)}</button>`).join('');
-  box.querySelectorAll('button').forEach(b => b.onclick = () => {
+  box.querySelectorAll('button').forEach(b => b.onclick = async () => {
     const m = list[+b.dataset.i];
-    if (m && !here(m.url)) location.href = m.url;
+    if (!m || here(m.url) || box.querySelector('.going')) return;
+    // React at once: the tapped button lights up and pulses, the page dims.
+    const was = box.querySelector('.on');
+    if (was) was.classList.remove('on');
+    b.classList.add('going');
+    $('list').classList.add('switching');
+    // Make sure the other machine answers before leaving this page, so a
+    // machine that is off gives a message here instead of a browser error.
+    // (Not possible from the https address: the browser blocks the check.)
+    let ok = true;
+    if (location.protocol === 'http:') {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 6000);
+      try { await fetch(m.url, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal }); }
+      // Only a machine that stays silent counts as off; any other failure
+      // (a browser rule blocking the check, say) must not prevent switching.
+      catch (e) { ok = !(e && e.name === 'AbortError'); }
+      clearTimeout(timer);
+    }
+    if (ok) { location.href = m.url; return; }
+    b.classList.remove('going');
+    if (was) was.classList.add('on');
+    $('list').classList.remove('switching');
+    toast(`Can't reach ${m.name}. Is it on?`);
   });
   box.classList.remove('hidden');
 }
@@ -970,6 +997,10 @@ function route() {
   else if (todosOn) closeTodos();
 }
 addEventListener('hashchange', route);
+addEventListener('pageshow', () => {
+  $('list').classList.remove('switching');
+  machinesSig = '';   // redraw the Ordi / Serveur switch in its normal state
+});
 
 let ticks = 0;
 setInterval(() => {
