@@ -53,6 +53,37 @@
   @property --a { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
   @keyframes spin { to { --a: 360deg; } }
   .empty { color: var(--dim); text-align: center; padding: 60px 20px; font-size: 14px; line-height: 1.6; }
+  /* Projects page: one card per project, its conversations inside. */
+  .pcard { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; margin: 0 0 12px; overflow: hidden; }
+  .ph { display: flex; align-items: center; gap: 11px; padding: 12px 12px 10px 14px; }
+  .pav { width: 34px; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+         font-weight: 800; font-size: 15px; color: #0B0D10; flex-shrink: 0; }
+  .pn { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pm { font-size: 11px; color: var(--dim); margin-top: 1px; }
+  .pm.hot { color: #6ee7b7; }
+  .padd { width: 34px; height: 34px; border-radius: 10px; background: rgba(16,185,129,.14); color: #6ee7b7;
+          font-size: 20px; font-weight: 600; flex-shrink: 0; }
+  .padd:disabled { opacity: .4; }
+  .crow { width: 100%; text-align: left; display: flex; align-items: center; gap: 11px; padding: 12px 14px;
+          border-top: 1px solid var(--line); font-size: 14px; }
+  .crow:active { background: rgba(255,255,255,.04); }
+  .crow .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .crow .w { font-size: 11px; color: var(--dim); white-space: nowrap; }
+  .crow .chev { color: rgba(255,255,255,.25); font-size: 18px; line-height: 1; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.28); flex-shrink: 0; }
+  .crow.asleep .dot { background: none; border: 1.5px solid rgba(255,255,255,.25); }
+  .crow.asleep .n { color: var(--dim); }
+  .crow.done .dot { background: var(--green); }
+  .crow.done .n { font-weight: 600; }
+  .crow.done .w, .crow.working .w { color: #6ee7b7; }
+  .crow.working .dot { background: var(--green); animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(16,185,129,.6); } 50% { box-shadow: 0 0 0 5px rgba(16,185,129,0); } }
+  .sect { font-size: 10px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: rgba(255,255,255,.35);
+          margin: 6px 4px 10px; }
+  /* A conversation slides in from the right over the projects page. */
+  #conv { position: fixed; inset: 0; z-index: 5; background: var(--bg); transform: translateX(100%); visibility: hidden;
+          transition: transform .28s ease, visibility 0s linear .28s; }
+  #conv.open { transform: none; visibility: visible; transition: transform .28s ease; }
   .banner { margin: 10px 12px 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.4;
             background: rgba(239,68,68,.12); color: #fca5a5; display: flex; gap: 10px; align-items: center; }
   .banner.info { background: rgba(255,255,255,.06); color: var(--txt); }
@@ -185,14 +216,14 @@
     <button id="logout" class="iconbtn">Log out</button>
   </div>
   <div class="tadd">
-    <select id="nproj"><option value="">New conversation in…</option></select>
+    <select id="nproj"><option value="">New conversation in another project…</option></select>
     <button id="nstart" class="send" aria-label="Start">+</button>
   </div>
   <div id="rows" class="scroll"></div>
 </div>
 
 
-<div id="conv" class="view hidden">
+<div id="conv" class="view">
   <div class="top">
     <button id="back" class="back" aria-label="Back">‹</button>
     <div class="grow"><div id="ctitle" class="t"></div><div id="csub" class="s"></div></div>
@@ -263,6 +294,13 @@ function toast(msg) {
   toastTimer = setTimeout(() => $('toast').classList.add('hidden'), 3500);
 }
 
+// A steady colour per project name for its card's initial.
+function avatarColor(name) {
+  const cols = ['#34d399', '#60a5fa', '#f472b6', '#fbbf24', '#a78bfa', '#22d3ee', '#fb923c', '#f87171'];
+  let h = 0;
+  for (const ch of name || '') h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return cols[h % cols.length];
+}
 function ago(secs) {
   if (secs == null) return '';
   if (secs < 60) return 'just now';
@@ -363,17 +401,27 @@ async function refreshList() {
   }
   const groups = new Map();
   for (const c of data.convs) {
+    if (c.cwd) convCwd[c.id] = c.cwd;
     if (!groups.has(c.project)) groups.set(c.project, []);
     groups.get(c.project).push(c);
   }
-  let html = '';
+  let html = '<div class="sect">Projects</div>';
   for (const [project, convs] of groups) {
-    html += `<div class="proj">${esc(project)}</div>`;
+    const busy = convs.filter(c => c.working).length, fresh = convs.filter(c => !c.working && c.unread).length;
+    const meta = busy ? `${busy} working` : fresh ? `${fresh} finished` : `${convs.length} conversation${convs.length > 1 ? 's' : ''}`;
+    const path = (convs.find(c => c.cwd) || {}).cwd || '';
+    html += `<div class="pcard"><div class="ph">`
+      + `<div class="pav" style="background:${avatarColor(project)}">${esc((project || '?').trim().charAt(0).toUpperCase())}</div>`
+      + `<div class="grow"><div class="pn">${esc(project)}</div><div class="pm ${busy || fresh ? 'hot' : ''}">${esc(meta)}</div></div>`
+      + (path ? `<button class="padd" data-path="${esc(path)}" aria-label="New conversation in ${esc(project)}">+</button>` : '')
+      + `</div>`;
     for (const c of convs) {
       const cls = c.working ? 'working' : c.unread ? 'done' : !c.live ? 'asleep' : '';
       const when = c.working ? 'working…' : c.unread ? 'done · ' + ago(c.age) : !c.live ? 'asleep' : ago(c.age);
-      html += `<button class="conv ${cls}" data-id="${esc(c.id)}"><span class="n">${esc(c.title)}</span><span class="w">${esc(when)}</span></button>`;
+      html += `<button class="crow ${cls}" data-id="${esc(c.id)}"><span class="dot"></span><span class="n">${esc(c.title)}</span>`
+        + `<span class="w">${esc(when)}</span><span class="chev">›</span></button>`;
     }
+    html += `</div>`;
   }
   $('rows').innerHTML = html;
 }
@@ -382,7 +430,9 @@ function setPc(ok, label) {
   $('pc').className = 'pill ' + (ok ? 'ok' : 'bad');
 }
 $('rows').addEventListener('click', (e) => {
-  const row = e.target.closest('.conv');
+  const add = e.target.closest('.padd');
+  if (add) { startConv(add.dataset.path, add); return; }
+  const row = e.target.closest('.crow');
   if (row) location.hash = '#c/' + row.dataset.id;
 });
 $('logout').addEventListener('click', async () => {
@@ -407,16 +457,14 @@ function openConv(id) {
   $('msgs').innerHTML = '<div class="empty">Loading…</div>';
   $('ctitle').textContent = ''; $('csub').textContent = ''; $('cstate').textContent = '';
   $('box').value = loadDraft(id);
-  $('list').classList.add('hidden');
-  $('conv').classList.remove('hidden');
+  $('conv').classList.add('open');
   applyChrome(); grow();
   refreshConv(true);
 }
 function closeConv() {
   if (todosOn) closeTodos();
   current = null;
-  $('conv').classList.add('hidden');
-  $('list').classList.remove('hidden');
+  $('conv').classList.remove('open');
   listSig = ''; refreshList();
 }
 
@@ -583,16 +631,15 @@ async function loadProjects() {
   try {
     const data = await api('/api/projects');
     const keep = $('nproj').value;
-    $('nproj').innerHTML = '<option value="">New conversation in…</option>'
+    $('nproj').innerHTML = '<option value="">New conversation in another project…</option>'
       + data.projects.map(p => `<option value="${esc(p.path)}">${esc(p.name)}</option>`).join('');
     if (keep) $('nproj').value = keep;
   } catch (_) {}
 }
 $('nproj').addEventListener('focus', loadProjects);
-$('nstart').addEventListener('click', async () => {
-  const path = $('nproj').value;
+async function startConv(path, btn) {
   if (!path) { toast('Pick a project first.'); return; }
-  $('nstart').disabled = true;
+  btn.disabled = true;
   try {
     const { sid } = await api('/api/new', { path });
     toast('Starting the conversation… a few seconds.');
@@ -603,8 +650,9 @@ $('nstart').addEventListener('click', async () => {
       if (st && st.convs.some(c => c.id === sid)) { location.hash = '#c/' + sid; break; }
     }
   } catch (_) { toast("The conversation couldn't be created."); }
-  $('nstart').disabled = false;
-});
+  btn.disabled = false;
+}
+$('nstart').addEventListener('click', () => startConv($('nproj').value, $('nstart')));
 loadProjects();
 
 // ── Tasks of one project (opened from a conversation) ───────────────────────

@@ -410,6 +410,7 @@ async fn state(headers: HeaderMap) -> Response {
                 "id": c.session_id,
                 "title": c.title,
                 "project": c.project,
+                "cwd": c.cwd,
                 "working": c.working,
                 "unread": c.unread,
                 "live": is_live(&c.tab_id),
