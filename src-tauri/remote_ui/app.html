@@ -484,8 +484,8 @@ async function refreshConv(first) {
     if (h.cwd) convCwd[id] = h.cwd;
     if (data.model) $('csub').dataset.model = data.model.replace(/^claude-/, '').replace(/\[.*$/, '');
     $('csub').textContent = [h.project, $('csub').dataset.model].filter(Boolean).join(' · ');
-    $('cstate').textContent = !live ? 'asleep' : working ? 'working…' : 'ready';
-    $('cstate').className = 'pill ' + (working ? 'ok' : '');
+    $('cstate').textContent = !live ? 'asleep' : working ? 'working…' : '';
+    $('cstate').className = 'pill ' + (working ? 'ok' : '') + (live && !working ? ' hidden' : '');
     if (!data.unchanged || wasWorking !== working) {
       if (!data.unchanged) lastItems = data.items;
       const box = $('msgs');
@@ -648,6 +648,10 @@ let doneList = null, doneCount = 0, doneLoading = false;
 // polling waits until the server has them all, so a poll answered before a
 // write landed can't bring the old state back for a moment.
 let pending = 0;
+// Writes are queued so the server applies them in the order they were tapped
+// (two at once could land the wrong way round), and every change bumps
+// `gen` so a poll that started before it can't put the old state back.
+let queue = Promise.resolve(), gen = 0;
 
 function renderTodos() {
   const live = todoList;
@@ -677,14 +681,14 @@ const todosUrl = (done) => '/api/todos?project=' + encodeURIComponent(todoPath) 
 
 async function refreshTodos() {
   if (!todosOn || !todoPath || pending) return;
-  const path = todoPath;
+  const path = todoPath, g = gen;
   let data, done = null;
   try {
     data = await api(todosUrl(false));
     if (doneOpen) done = (await api(todosUrl(true))).todos;
   } catch (_) { return; }
   // Skip a reply that a newer change or another project made stale.
-  if (pending || path !== todoPath) return;
+  if (pending || g !== gen || path !== todoPath) return;
   const sig = JSON.stringify([data.todos, data.done_count, done]);
   if (sig === todosSig) return;
   todosSig = sig; todoList = data.todos; doneCount = data.done_count || 0;
@@ -695,19 +699,21 @@ async function refreshTodos() {
 async function loadDone() {
   if (doneLoading) return;
   doneLoading = true;
-  try { doneList = (await api(todosUrl(true))).todos; } catch (_) { toast("Couldn't load finished tasks."); }
+  try { const d = (await api(todosUrl(true))).todos; if (doneOpen) doneList = d; } catch (_) { toast("Couldn't load finished tasks."); }
   doneLoading = false;
   if (doneOpen) renderTodos();
 }
 
 // Send a change already shown on screen; on failure say so and reload the truth.
-async function send(path, body, failMsg, onFail) {
-  pending++;
-  let ok = true;
-  try { await api(path, body); } catch (_) { ok = false; }
-  pending--;
-  if (!ok) { toast(failMsg); if (onFail) onFail(); }
-  if (!pending) { todosSig = ''; refreshTodos(); }
+function send(path, body, failMsg, onFail) {
+  pending++; gen++;
+  queue = queue.then(async () => {
+    let ok = true;
+    try { await api(path, body); } catch (_) { ok = false; }
+    pending--;
+    if (!ok) { toast(failMsg); if (onFail) onFail(); }
+    if (!pending) { todosSig = ''; refreshTodos(); }
+  });
 }
 
 const findTask = (id) => todoList.find(t => t.id === id) || (doneList || []).find(t => t.id === id);
