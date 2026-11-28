@@ -103,6 +103,7 @@ struct Runtime {
     /// Requests for the webview, handed over on its next sync.
     read: Vec<String>,
     open: Vec<String>,
+    create: Vec<NewConv>,
     fails: u32,
     locked_until: Option<Instant>,
     port: Option<u16>,
@@ -754,6 +755,54 @@ async fn todo_add(headers: HeaderMap, Json(body): Json<TodoAddBody>) -> Response
     }
 }
 
+// ── New conversation in any project ─────────────────────────────────────────
+
+/// The projects known to the app (its dashboard registry), for the phone's
+/// "new conversation" picker.
+async fn projects_list(headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&headers, true, false) {
+        return r;
+    }
+    let Some(app) = APP.get() else { return plain(StatusCode::SERVICE_UNAVAILABLE, "Not ready") };
+    match crate::project::get_projects(app.clone()).await {
+        Ok(list) => {
+            // Registry entries whose folder isn't on this machine are useless here.
+            let mut out: Vec<Value> = list
+                .iter()
+                .filter(|p| Path::new(&p.path).is_dir())
+                .map(|p| json!({ "name": p.name, "path": p.path }))
+                .collect();
+            out.sort_by(|a, b| a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase()));
+            Json(json!({ "projects": out })).into_response()
+        }
+        Err(e) => plain(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct NewBody {
+    path: String,
+}
+
+/// Queues a new Claude conversation in a registered project. The webview
+/// opens the tab on its next sync (≤1 s); the phone gets the session id so it
+/// can jump straight to the conversation once it shows up.
+async fn new_conv(headers: HeaderMap, Json(body): Json<NewBody>) -> Response {
+    if let Err(r) = guard(&headers, true, true) {
+        return r;
+    }
+    let Some(app) = APP.get() else { return plain(StatusCode::SERVICE_UNAVAILABLE, "Not ready") };
+    // Only registered projects: the phone must not be able to start Claude
+    // in an arbitrary folder.
+    let known = crate::project::get_projects(app.clone()).await.unwrap_or_default();
+    let Some(project) = known.into_iter().find(|p| p.path == body.path && Path::new(&p.path).is_dir()) else {
+        return plain(StatusCode::NOT_FOUND, "Unknown project");
+    };
+    let session_id = uuid::Uuid::new_v4().to_string();
+    runtime().create.push(NewConv { path: project.path, session_id: session_id.clone() });
+    Json(json!({ "sid": session_id })).into_response()
+}
+
 #[derive(Deserialize)]
 struct SendBody {
     text: String,
@@ -900,6 +949,8 @@ fn router() -> Router {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/state", get(state))
+        .route("/api/projects", get(projects_list))
+        .route("/api/new", post(new_conv))
         .route("/api/todos", get(todos_list))
         .route("/api/todo/status", post(todo_status))
         .route("/api/todo/add", post(todo_add))
@@ -966,6 +1017,14 @@ pub struct SyncReply {
     read: Vec<String>,
     /// Tabs the phone asked to bring up.
     open: Vec<String>,
+    /// New conversations the phone asked for (project path + session id).
+    create: Vec<NewConv>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct NewConv {
+    path: String,
+    session_id: String,
 }
 
 #[tauri::command]
@@ -984,6 +1043,7 @@ pub fn remote_sync(convs: Vec<Conv>) -> SyncReply {
         watch,
         read: std::mem::take(&mut rt.read),
         open: std::mem::take(&mut rt.open),
+        create: std::mem::take(&mut rt.create),
     }
 }
 

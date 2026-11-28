@@ -17,6 +17,62 @@ interface SyncReply {
   watch: string | null;
   read: string[];
   open: string[];
+  create?: { path: string; session_id: string }[];
+}
+
+/** Same command the "New conversation" button uses: the Settings agent
+ *  command (plain `claude` when none is set), started with a fixed session id
+ *  so the phone can find the conversation. */
+async function agentCommand(sessionId: string): Promise<string> {
+  let base = 'claude';
+  try {
+    const s = await invoke<{ default_agent_command?: string | null }>('get_settings');
+    if (s?.default_agent_command?.trim()) base = s.default_agent_command.trim();
+  } catch { /* keep plain claude */ }
+  return /^claude\b/.test(base) ? base.replace(/^claude\b/, `claude --session-id ${sessionId}`) : base;
+}
+
+async function createConversation(req: { path: string; session_id: string }) {
+  const store = useWorkspaceStore.getState();
+  // Already created (a repeated sync): just show it.
+  for (const w of store.workspaces) {
+    const t = Object.values(w.allTabs).find((x) => x.agentSessionId === req.session_id);
+    if (t) return;
+  }
+  const initialCommand = await agentCommand(req.session_id);
+  const name = req.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || req.path;
+  const tab = {
+    id: crypto.randomUUID(),
+    type: 'terminal' as const,
+    title: 'Conversation (téléphone)',
+    shell: 'powershell.exe',
+    cwd: req.path,
+    initialCommand,
+    agentSessionId: req.session_id,
+  };
+  const norm = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
+  const existing = store.workspaces.find((w) => w.metadata?.projectPath && norm(w.metadata.projectPath) === norm(req.path));
+  if (existing) {
+    const paneId = firstPaneId(existing.layout);
+    store.addTab(existing.id, tab as any, paneId);
+    store.setActiveWorkspace(existing.id);
+    store.setActiveTab(existing.id, tab.id, paneId);
+    return;
+  }
+  const paneId = crypto.randomUUID();
+  const workspaceId = crypto.randomUUID();
+  store.addWorkspace({
+    id: workspaceId,
+    name,
+    layout: { id: paneId, type: 'pane', tabIds: [tab.id], activeTabId: tab.id },
+    allTabs: { [tab.id]: tab as any },
+    metadata: { projectPath: req.path },
+  } as any);
+  store.setActiveWorkspace(workspaceId);
+}
+
+function firstPaneId(node: LayoutNode): string {
+  return node.type === 'pane' ? node.id : firstPaneId(node.children[0]);
 }
 
 const ACTIVE_MS = 1000;
@@ -83,6 +139,11 @@ export default function RemoteBridge() {
             store.setActiveTab(w.id, tabId, paneId);
           }
         }
+
+        // New conversations asked for from the phone: in the project's
+        // workspace (created if the project isn't open yet), then shown so
+        // Claude actually starts. No app restart, nothing else is touched.
+        for (const req of reply.create ?? []) await createConversation(req);
 
         if (reply.watch) {
           const text = screenText(reply.watch);

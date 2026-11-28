@@ -131,6 +131,10 @@
     <button id="logout" class="iconbtn">Quitter</button>
   </div>
   <div class="tabs"><button class="on">Conversations</button><button id="gotodos">Tâches</button></div>
+  <div class="tadd">
+    <select id="nproj"><option value="">Nouvelle conversation dans…</option></select>
+    <button id="nstart" class="send" aria-label="Démarrer">+</button>
+  </div>
   <div id="rows" class="scroll"></div>
 </div>
 
@@ -512,6 +516,35 @@ $('send').addEventListener('click', async () => {
   }
   sending = false; $('send').disabled = !live;
 });
+
+// ── New conversation in any project ─────────────────────────────────────────
+async function loadProjects() {
+  try {
+    const data = await api('/api/projects');
+    const keep = $('nproj').value;
+    $('nproj').innerHTML = '<option value="">Nouvelle conversation dans…</option>'
+      + data.projects.map(p => `<option value="${esc(p.path)}">${esc(p.name)}</option>`).join('');
+    if (keep) $('nproj').value = keep;
+  } catch (_) {}
+}
+$('nproj').addEventListener('focus', loadProjects);
+$('nstart').addEventListener('click', async () => {
+  const path = $('nproj').value;
+  if (!path) { toast('Choisis d\'abord un projet.'); return; }
+  $('nstart').disabled = true;
+  try {
+    const { sid } = await api('/api/new', { path });
+    toast('Démarrage de la conversation… quelques secondes.');
+    // Wait until the app has opened the tab, then jump into it.
+    for (let i = 0; i < 30; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      const st = await api('/api/state').catch(() => null);
+      if (st && st.convs.some(c => c.id === sid)) { location.hash = '#c/' + sid; break; }
+    }
+  } catch (_) { toast("La conversation n'a pas pu être créée."); }
+  $('nstart').disabled = false;
+});
+loadProjects();
 
 // ── To-do list (same list as the app's To Do view) ──────────────────────────
 const STATUSES = [['todo', 'À faire'], ['doing', 'En cours'], ['testing', 'En test'], ['done', 'À annoncer'], ['reported', 'Fini']];
