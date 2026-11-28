@@ -78,8 +78,10 @@
   .crow.done .w, .crow.working .w { color: #6ee7b7; }
   .crow.working .dot { background: var(--green); animation: pulse 1.2s ease-in-out infinite; }
   @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(16,185,129,.6); } 50% { box-shadow: 0 0 0 5px rgba(16,185,129,0); } }
-  .sect { font-size: 10px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: rgba(255,255,255,.35);
-          margin: 6px 4px 10px; }
+  .sect { font-size: 10px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: rgba(255,255,255,.45);
+          margin: 18px 4px 10px; display: flex; align-items: center; gap: 8px; }
+  .sect:first-child { margin-top: 6px; }
+  .sdot { width: 8px; height: 8px; border-radius: 3px; flex-shrink: 0; }
   /* A conversation slides in from the right over the projects page. */
   #conv { position: fixed; inset: 0; z-index: 5; background: var(--bg); transform: translateX(100%); visibility: hidden;
           transition: transform .28s ease, visibility 0s linear .28s; }
@@ -294,7 +296,24 @@ function toast(msg) {
   toastTimer = setTimeout(() => $('toast').classList.add('hidden'), 3500);
 }
 
-// A steady colour per project name for its card's initial.
+function projectCard(pr, color) {
+  const convs = pr.convs;
+  const busy = convs.filter(c => c.working).length, fresh = convs.filter(c => !c.working && c.unread).length;
+  const meta = busy ? `${busy} working` : fresh ? `${fresh} finished` : `${convs.length} conversation${convs.length > 1 ? 's' : ''}`;
+  let html = `<div class="pcard"><div class="ph">`
+    + `<div class="pav" style="background:${esc(color || avatarColor(pr.name))}">${esc((pr.name || '?').trim().charAt(0).toUpperCase())}</div>`
+    + `<div class="grow"><div class="pn">${esc(pr.name)}</div><div class="pm ${busy || fresh ? 'hot' : ''}">${esc(meta)}</div></div>`
+    + (pr.path ? `<button class="padd" data-path="${esc(pr.path)}" aria-label="New conversation in ${esc(pr.name)}">+</button>` : '')
+    + `</div>`;
+  for (const c of convs) {
+    const cls = c.working ? 'working' : c.unread ? 'done' : !c.live ? 'asleep' : '';
+    const when = c.working ? 'working…' : c.unread ? 'done · ' + ago(c.age) : !c.live ? 'asleep' : ago(c.age);
+    html += `<button class="crow ${cls}" data-id="${esc(c.id)}"><span class="dot"></span><span class="n">${esc(c.title)}</span>`
+      + `<span class="w">${esc(when)}</span><span class="chev">›</span></button>`;
+  }
+  return html + `</div>`;
+}
+// A steady colour per project name for its card's initial (projects outside any group).
 function avatarColor(name) {
   const cols = ['#34d399', '#60a5fa', '#f472b6', '#fbbf24', '#a78bfa', '#22d3ee', '#fb923c', '#f87171'];
   let h = 0;
@@ -392,36 +411,41 @@ async function refreshList() {
   catch (e) { if (e.message !== 'login') setPc(false, 'Unreachable'); return; }
   setPc(data.pcOk, data.pcOk ? 'Connected' : 'Equilibrium not responding');
   renderMachines(data.machines || []);
-  const sig = JSON.stringify(data.convs);
+  const sig = JSON.stringify([data.convs, data.sections]);
   if (sig === listSig) return;
   listSig = sig;
   if (!data.convs.length) {
     $('rows').innerHTML = '<div class="empty">No open conversation in Equilibrium on this computer.<br>Start one above, or open one in the app.</div>';
     return;
   }
-  const groups = new Map();
+  // Projects (by folder) with their conversations, in the order first seen.
+  const projects = new Map();
   for (const c of data.convs) {
     if (c.cwd) convCwd[c.id] = c.cwd;
-    if (!groups.has(c.project)) groups.set(c.project, []);
-    groups.get(c.project).push(c);
+    const key = normPath(c.cwd) || 'name:' + c.project;
+    if (!projects.has(key)) projects.set(key, { name: c.project, path: c.cwd || '', convs: [] });
+    projects.get(key).convs.push(c);
   }
-  let html = '<div class="sect">Projects</div>';
-  for (const [project, convs] of groups) {
-    const busy = convs.filter(c => c.working).length, fresh = convs.filter(c => !c.working && c.unread).length;
-    const meta = busy ? `${busy} working` : fresh ? `${fresh} finished` : `${convs.length} conversation${convs.length > 1 ? 's' : ''}`;
-    const path = (convs.find(c => c.cwd) || {}).cwd || '';
-    html += `<div class="pcard"><div class="ph">`
-      + `<div class="pav" style="background:${avatarColor(project)}">${esc((project || '?').trim().charAt(0).toUpperCase())}</div>`
-      + `<div class="grow"><div class="pn">${esc(project)}</div><div class="pm ${busy || fresh ? 'hot' : ''}">${esc(meta)}</div></div>`
-      + (path ? `<button class="padd" data-path="${esc(path)}" aria-label="New conversation in ${esc(project)}">+</button>` : '')
-      + `</div>`;
-    for (const c of convs) {
-      const cls = c.working ? 'working' : c.unread ? 'done' : !c.live ? 'asleep' : '';
-      const when = c.working ? 'working…' : c.unread ? 'done · ' + ago(c.age) : !c.live ? 'asleep' : ago(c.age);
-      html += `<button class="crow ${cls}" data-id="${esc(c.id)}"><span class="dot"></span><span class="n">${esc(c.title)}</span>`
-        + `<span class="w">${esc(when)}</span><span class="chev">›</span></button>`;
+  // File them under the Dashboard's groups, in the groups' order; the rest
+  // goes under "Other".
+  const blocks = [];
+  const used = new Set();
+  for (const s of data.sections || []) {
+    const items = [];
+    for (const path of s.project_paths || []) {
+      const k = normPath(path);
+      if (projects.has(k) && !used.has(k)) { items.push(projects.get(k)); used.add(k); }
     }
-    html += `</div>`;
+    if (items.length) blocks.push({ title: s.title, color: s.color, items });
+  }
+  const rest = [...projects.entries()].filter(([k]) => !used.has(k)).map(([, v]) => v);
+  if (rest.length) blocks.push({ title: blocks.length ? 'Other' : 'Projects', color: null, items: rest });
+
+  let html = '';
+  for (const blk of blocks) {
+    const dot = blk.color ? `<span class="sdot" style="background:${esc(blk.color)}"></span>` : '';
+    html += `<div class="sect">${dot}${esc(blk.title)}</div>`;
+    for (const pr of blk.items) html += projectCard(pr, blk.color);
   }
   $('rows').innerHTML = html;
 }

@@ -420,7 +420,19 @@ async fn state(headers: HeaderMap) -> Response {
         .collect();
     // The webview syncs every second; silence means the window is frozen.
     let machines = config().machines.clone();
-    Json(json!({ "convs": list, "pcOk": pc_seen.map(|s| s < 10).unwrap_or(false), "machines": machines })).into_response()
+    // The Dashboard's project groups (name, colour, member folders), so the
+    // phone files its project cards the same way. Missing or unreadable: none.
+    let sections = match APP.get() {
+        Some(app) => crate::dashboard::get_dashboard_config(app.clone()).await.map(|c| c.sections).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    Json(json!({
+        "convs": list,
+        "pcOk": pc_seen.map(|s| s < 10).unwrap_or(false),
+        "machines": machines,
+        "sections": sections,
+    }))
+    .into_response()
 }
 
 fn text_of_user(content: &Value, answered: &mut HashSet<String>) -> Option<String> {
