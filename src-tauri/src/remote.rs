@@ -741,6 +741,22 @@ async fn todo_status(headers: HeaderMap, Json(body): Json<TodoStatusBody>) -> Re
 }
 
 #[derive(Deserialize)]
+struct TodoDeleteBody {
+    id: String,
+}
+
+async fn todo_delete(headers: HeaderMap, Json(body): Json<TodoDeleteBody>) -> Response {
+    if let Err(r) = guard(&headers, true, true) {
+        return r;
+    }
+    let Some(app) = APP.get() else { return plain(StatusCode::SERVICE_UNAVAILABLE, "Not ready") };
+    match crate::todos::todo_delete(app.clone(), body.id) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => plain(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+#[derive(Deserialize)]
 struct TodoAddBody {
     project_path: String,
     text: String,
@@ -977,6 +993,7 @@ fn router() -> Router {
         .route("/api/todos", get(todos_list))
         .route("/api/todo/status", post(todo_status))
         .route("/api/todo/add", post(todo_add))
+        .route("/api/todo/delete", post(todo_delete))
         .route("/api/conv/:sid", get(conversation))
         .route("/api/screen/:sid", get(screen))
         .route("/api/send/:sid", post(send))
