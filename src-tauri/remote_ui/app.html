@@ -782,12 +782,11 @@ function openEdit(id) {
   growArea($('etext')); $('etext').focus();
 }
 function closeEdit() { editId = ''; $('esheet').classList.add('hidden'); resetDel(); }
-// Delete asks once: first tap arms the button, second tap deletes.
+// Delete is one tap (the edit sheet already had to be opened to reach it).
 function resetDel() { $('edel').classList.remove('sure'); $('edel').textContent = 'Delete'; }
 $('edel').addEventListener('click', () => {
   const id = editId;
   if (!id) return;
-  if (!$('edel').classList.contains('sure')) { $('edel').classList.add('sure'); $('edel').textContent = 'Delete for good?'; return; }
   const t = findTask(id);
   if (t && t.status === 'reported') doneCount = Math.max(0, doneCount - 1);
   todoList = todoList.filter(x => x.id !== id);
