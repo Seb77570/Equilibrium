@@ -594,16 +594,37 @@ async function refreshConv(first) {
 }
 let lastItems = [];
 
+let screenSig = '';
+const HEX = /^#[0-9a-f]{6}$/i;
+// Lines of runs [text, fg, bg, flags] (flags: 1 bold, 2 dim, 4 italic,
+// 8 underline, 16 strikethrough) -> HTML for the Console.
+function richScreen(lines) {
+  return lines.map((runs) => (Array.isArray(runs) ? runs : []).map((r) => {
+    const [t, fg, bg, fl] = r;
+    let st = '';
+    if (HEX.test(fg)) st += `color:${fg};`;
+    if (HEX.test(bg)) st += `background:${bg};`;
+    if (fl & 1) st += 'font-weight:700;';
+    if (fl & 2) st += 'opacity:.6;';
+    if (fl & 4) st += 'font-style:italic;';
+    if (fl & 24) st += `text-decoration:${fl & 8 ? 'underline' : ''} ${fl & 16 ? 'line-through' : ''};`;
+    return st ? `<span style="${st}">${esc(t)}</span>` : esc(t);
+  }).join('')).join('\n');
+}
 async function refreshScreen() {
   if (!current || !screenOn) return;
   try {
     const data = await api('/api/screen/' + current);
     const pre = $('screentext');
     const text = data.text == null ? "Waiting for the screen…" : data.text;
-    if (pre.textContent !== text) {
+    // Coloured like the app's terminal when it sends the styles; plain otherwise.
+    const html = data.text != null && Array.isArray(data.rich) ? richScreen(data.rich) : null;
+    const sig = html == null ? 't' + text : 'h' + html;
+    if (screenSig !== sig) {
+      screenSig = sig;
       const sc = $('screen');
       const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40;
-      pre.textContent = text;
+      if (html == null) pre.textContent = text; else pre.innerHTML = html;
       if (atBottom) sc.scrollTop = sc.scrollHeight;
     }
   } catch (_) {}
@@ -612,7 +633,7 @@ async function refreshScreen() {
 $('back').addEventListener('click', () => { location.hash = ''; });
 $('scr').addEventListener('click', () => {
   screenOn = !screenOn;
-  if (screenOn) { $('screentext').textContent = "Waiting for the screen…"; refreshScreen(); }
+  if (screenOn) { screenSig = ''; $('screentext').textContent = "Waiting for the screen…"; refreshScreen(); }
   applyChrome();
 });
 

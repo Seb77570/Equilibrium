@@ -99,7 +99,9 @@ struct Runtime {
     last_sync: Option<Instant>,
     /// Tab whose screen the phone is looking at, and when it last asked.
     watch: Option<(String, Instant)>,
-    screens: HashMap<String, (String, Instant)>,
+    /// Plain text, the same screen with colours (JSON, see RemoteBridge's
+    /// screenRich), and when the app sent it.
+    screens: HashMap<String, (String, Option<String>, Instant)>,
     /// Requests for the webview, handed over on its next sync.
     read: Vec<String>,
     open: Vec<String>,
@@ -657,8 +659,9 @@ async fn screen(headers: HeaderMap, UrlPath(sid): UrlPath<String>) -> Response {
     };
     let mut rt = runtime();
     rt.watch = Some((conv.tab_id.clone(), Instant::now()));
-    let fresh = rt.screens.get(&conv.tab_id).filter(|(_, at)| at.elapsed() < Duration::from_secs(5));
-    Json(json!({ "text": fresh.map(|(t, _)| t.clone()) })).into_response()
+    let fresh = rt.screens.get(&conv.tab_id).filter(|(_, _, at)| at.elapsed() < Duration::from_secs(5));
+    let rich: Option<Value> = fresh.and_then(|(_, r, _)| r.as_deref()).and_then(|r| serde_json::from_str(r).ok());
+    Json(json!({ "text": fresh.map(|(t, _, _)| t.clone()), "rich": rich })).into_response()
 }
 
 fn pty_write(tab_id: &str, data: &str) -> Result<(), String> {
@@ -1139,10 +1142,10 @@ pub fn remote_sync(convs: Vec<Conv>) -> SyncReply {
 }
 
 #[tauri::command]
-pub fn remote_screen(tab_id: String, text: String) {
+pub fn remote_screen(tab_id: String, text: String, rich: Option<String>) {
     let mut rt = runtime();
-    rt.screens.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(60));
-    rt.screens.insert(tab_id, (text, Instant::now()));
+    rt.screens.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(60));
+    rt.screens.insert(tab_id, (text, rich, Instant::now()));
 }
 
 #[derive(Serialize)]

@@ -88,6 +88,73 @@ function findPaneIdForTab(node: LayoutNode, tabId: string): string | null {
   return null;
 }
 
+// The terminal's 16 base colours (xterm's defaults, with the two this app
+// overrides in terminalRegistry's theme), then the standard 256-colour table.
+const ANSI16 = ['#1e1e1e', '#cc0000', '#4e9a06', '#c4a000', '#3465a4', '#75507b', '#06989a', '#d3d7cf',
+  '#666666', '#ef2929', '#8ae234', '#fce94f', '#729fcf', '#ad7fa8', '#34e2e2', '#eeeeec'];
+const DEFAULT_FG = '#d4d4d4';
+const DEFAULT_BG = '#0f1016';
+const hex2 = (n: number) => n.toString(16).padStart(2, '0');
+function paletteHex(i: number): string {
+  if (i < 16) return ANSI16[i];
+  if (i < 232) {
+    const n = i - 16;
+    const v = (c: number) => (c ? 55 + c * 40 : 0);
+    return '#' + hex2(v(Math.floor(n / 36))) + hex2(v(Math.floor(n / 6) % 6)) + hex2(v(n % 6));
+  }
+  const g = 8 + (i - 232) * 10;
+  return '#' + hex2(g) + hex2(g) + hex2(g);
+}
+const rgbHex = (n: number) => '#' + hex2((n >> 16) & 255) + hex2((n >> 8) & 255) + hex2(n & 255);
+
+/** What the terminal shows right now, with its colours: one array per line of
+ *  runs `[text, fg, bg, flags]` — fg/bg as #rrggbb or '' for the default,
+ *  flags 1 bold, 2 dim, 4 italic, 8 underline, 16 strikethrough. JSON, for
+ *  the phone's Console. null if the terminal isn't there or reading fails,
+ *  and the phone then falls back to the plain text. */
+function screenRich(tabId: string): string | null {
+  try {
+    const term = peekTerminalEntry(tabId)?.term;
+    if (!term) return null;
+    const buffer = term.buffer.active;
+    const cell = buffer.getNullCell();
+    const lines: (string | number)[][][] = [];
+    for (let y = 0; y < term.rows; y++) {
+      const line = buffer.getLine(buffer.baseY + y);
+      const runs: (string | number)[][] = [];
+      if (line) {
+        let text = '', key = '', fg = '', bg = '', flags = 0;
+        const flush = () => { if (text) runs.push([text, fg, bg, flags]); text = ''; };
+        for (let x = 0; x < term.cols; x++) {
+          if (!line.getCell(x, cell) || cell.getWidth() === 0) continue;   // right half of a wide character
+          let f = cell.isFgDefault() ? '' : cell.isFgRGB() ? rgbHex(cell.getFgColor()) : paletteHex(cell.getFgColor());
+          let b = cell.isBgDefault() ? '' : cell.isBgRGB() ? rgbHex(cell.getBgColor()) : paletteHex(cell.getBgColor());
+          if (cell.isInverse()) { const t = f || DEFAULT_FG; f = b || DEFAULT_BG; b = t; }
+          const fl = (cell.isBold() ? 1 : 0) | (cell.isDim() ? 2 : 0) | (cell.isItalic() ? 4 : 0)
+            | (cell.isUnderline() ? 8 : 0) | (cell.isStrikethrough() ? 16 : 0);
+          const k = f + '|' + b + '|' + fl;
+          if (k !== key) { flush(); key = k; fg = f; bg = b; flags = fl; }
+          text += cell.isInvisible() ? ' ' : (cell.getChars() || ' ');
+        }
+        flush();
+        // Drop the blank tail of the line (unstyled spaces), keep coloured ones.
+        while (runs.length) {
+          const last = runs[runs.length - 1];
+          if (last[2] !== '' || (last[3] as number) & 8) break;
+          const trimmed = (last[0] as string).replace(/\s+$/, '');
+          if (trimmed) { last[0] = trimmed; break; }
+          runs.pop();
+        }
+      }
+      lines.push(runs);
+    }
+    while (lines.length && !lines[lines.length - 1].length) lines.pop();
+    return JSON.stringify(lines);
+  } catch {
+    return null;
+  }
+}
+
 /** What the terminal shows right now, as plain text. */
 function screenText(tabId: string): string | null {
   const term = peekTerminalEntry(tabId)?.term;
@@ -147,7 +214,7 @@ export default function RemoteBridge() {
 
         if (reply.watch) {
           const text = screenText(reply.watch);
-          if (text !== null) await invoke('remote_screen', { tabId: reply.watch, text });
+          if (text !== null) await invoke('remote_screen', { tabId: reply.watch, text, rich: screenRich(reply.watch) });
         }
       } catch (err) {
         console.error('Phone bridge sync failed:', err);
