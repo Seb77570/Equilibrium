@@ -608,6 +608,8 @@ async fn conversation(headers: HeaderMap, UrlPath(sid): UrlPath<String>, Query(q
     let head = json!({
         "title": conv.title,
         "project": conv.project,
+        // Project folder: the phone shows this project's tasks from here.
+        "cwd": conv.cwd,
         "working": conv.working,
         "live": is_live(&conv.tab_id),
     });

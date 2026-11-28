@@ -130,7 +130,6 @@
     <span id="pc" class="pill">…</span>
     <button id="logout" class="iconbtn">Quitter</button>
   </div>
-  <div class="tabs"><button class="on">Conversations</button><button id="gotodos">Tâches</button></div>
   <div class="tadd">
     <select id="nproj"><option value="">Nouvelle conversation dans…</option></select>
     <button id="nstart" class="send" aria-label="Démarrer">+</button>
@@ -140,12 +139,11 @@
 
 <div id="todos" class="view hidden">
   <div class="top">
-    <div class="t grow">Equilibrium</div>
+    <button id="tback" class="back" aria-label="Retour">‹</button>
+    <div class="grow"><div id="ttitle" class="t">Tâches</div><div class="s">Tâches de ce projet</div></div>
     <span class="pill" id="tcount"></span>
   </div>
-  <div class="tabs"><button id="goconvs">Conversations</button><button class="on">Tâches</button></div>
   <div class="tadd">
-    <select id="tproj"></select>
     <input id="ttext" placeholder="Nouvelle tâche…" />
     <button id="tsave" class="send" aria-label="Ajouter">+</button>
   </div>
@@ -157,6 +155,7 @@
     <button id="back" class="back" aria-label="Retour">‹</button>
     <div class="grow"><div id="ctitle" class="t"></div><div id="csub" class="s"></div></div>
     <span id="cstate" class="pill"></span>
+    <button id="ctasks" class="iconbtn">Tâches</button>
     <button id="scr" class="iconbtn">Écran</button>
   </div>
   <div id="asleep" class="banner info hidden">
@@ -431,6 +430,7 @@ async function refreshConv(first) {
     const wasWorking = working;
     live = h.live; working = h.working;
     $('ctitle').textContent = h.title;
+    if (h.cwd) convCwd[id] = h.cwd;
     if (data.model) $('csub').dataset.model = data.model.replace(/^claude-/, '').replace(/\[.*$/, '');
     $('csub').textContent = [h.project, $('csub').dataset.model].filter(Boolean).join(' · ');
     $('cstate').textContent = !live ? 'en veille' : working ? 'travaille…' : 'prêt';
@@ -546,40 +546,26 @@ $('nstart').addEventListener('click', async () => {
 });
 loadProjects();
 
-// ── To-do list (same list as the app's To Do view) ──────────────────────────
+// ── Tasks of one project (opened from a conversation) ───────────────────────
 const STATUSES = [['todo', 'À faire'], ['doing', 'En cours'], ['testing', 'En test'], ['done', 'À annoncer'], ['reported', 'Fini']];
-const projName = (p) => p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : 'Inbox';
-let todosOn = false, todosSig = '', todoProjects = [];
+const normPath = (p) => (p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
+let todosOn = false, todosSig = '', todoPath = '', todoSid = '';
+const convCwd = {};   // session id -> project folder, learned from each conversation
 
 async function refreshTodos() {
+  if (!todosOn || !todoPath) return;
   let data;
   try { data = await api('/api/todos'); } catch (_) { return; }
-  const sig = JSON.stringify(data.todos);
+  const list = data.todos.filter(t => normPath(t.project_path) === normPath(todoPath));
+  const sig = JSON.stringify(list);
   if (sig === todosSig) return;
   todosSig = sig;
-  const list = data.todos;
   $('tcount').textContent = list.filter(t => t.status === 'todo' || t.status === 'doing' || t.status === 'testing').length + ' ouvertes';
-  // Project picker for new tasks: every project that has tasks, plus Inbox.
-  const paths = [...new Set(list.map(t => t.project_path))].sort((a, b) => projName(a).localeCompare(projName(b)));
-  if (!paths.includes('')) paths.unshift('');
-  if (JSON.stringify(paths) !== JSON.stringify(todoProjects)) {
-    const keep = $('tproj').value;
-    todoProjects = paths;
-    $('tproj').innerHTML = paths.map(p => `<option value="${esc(p)}">${esc(projName(p))}</option>`).join('');
-    if (paths.includes(keep)) $('tproj').value = keep;
-  }
-  if (!list.length) { $('trows').innerHTML = '<div class="empty">Aucune tâche.</div>'; return; }
-  const groups = new Map();
-  for (const t of list) { const k = t.project_path; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
-  let html = '';
-  for (const [p, items] of [...groups].sort((a, b) => projName(a[0]).localeCompare(projName(b[0])))) {
-    html += `<div class="proj">${esc(projName(p))}</div>`;
-    for (const t of items) {
-      html += `<div class="task st-${esc(t.status)}"><div class="x ${t.priority ? 'prio' : ''}">${esc(t.text)}</div>`
-        + `<select data-id="${esc(t.id)}">${STATUSES.map(([v, l]) => `<option value="${v}" ${v === t.status ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`;
-    }
-  }
-  $('trows').innerHTML = html;
+  if (!list.length) { $('trows').innerHTML = '<div class="empty">Aucune tâche pour ce projet.</div>'; return; }
+  $('trows').innerHTML = list.map(t =>
+    `<div class="task st-${esc(t.status)}"><div class="x ${t.priority ? 'prio' : ''}">${esc(t.text)}</div>`
+    + `<select data-id="${esc(t.id)}">${STATUSES.map(([v, l]) => `<option value="${v}" ${v === t.status ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`
+  ).join('');
 }
 
 $('trows').addEventListener('change', async (e) => {
@@ -590,28 +576,41 @@ $('trows').addEventListener('change', async (e) => {
 });
 $('tsave').addEventListener('click', async () => {
   const text = $('ttext').value.trim();
-  if (!text) return;
+  if (!text || !todoPath) return;
   $('tsave').disabled = true;
-  try { await api('/api/todo/add', { project_path: $('tproj').value, text }); $('ttext').value = ''; todosSig = ''; refreshTodos(); }
+  try { await api('/api/todo/add', { project_path: todoPath, text }); $('ttext').value = ''; todosSig = ''; refreshTodos(); }
   catch (_) { toast('Tâche non ajoutée.'); }
   $('tsave').disabled = false;
 });
 $('ttext').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('tsave').click(); });
-$('gotodos').addEventListener('click', () => { location.hash = '#todos'; });
-$('goconvs').addEventListener('click', () => { location.hash = ''; });
+$('ctasks').addEventListener('click', () => { if (current) location.hash = '#t/' + current; });
+$('tback').addEventListener('click', () => { location.hash = todoSid ? '#c/' + todoSid : ''; });
 
-function showTodos(on) {
-  todosOn = on;
-  $('todos').classList.toggle('hidden', !on);
-  if (on) { $('list').classList.add('hidden'); todosSig = ''; refreshTodos(); }
-  else if (!current) $('list').classList.remove('hidden');
+async function openTodos(sid) {
+  todosOn = true; todoSid = sid; todosSig = '';
+  $('list').classList.add('hidden'); $('conv').classList.add('hidden');
+  $('todos').classList.remove('hidden');
+  $('trows').innerHTML = '<div class="empty">Chargement…</div>';
+  let cwd = convCwd[sid], project = '';
+  if (!cwd) {
+    try { const d = await api(`/api/conv/${sid}?sig=x`); cwd = d.head.cwd; project = d.head.project; convCwd[sid] = cwd; } catch (_) {}
+  }
+  if (!cwd) { toast("Projet de la conversation introuvable."); location.hash = ''; return; }
+  todoPath = cwd;
+  $('ttitle').textContent = 'Tâches · ' + (project || cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop());
+  refreshTodos();
+}
+function closeTodos() {
+  todosOn = false; todoPath = '';
+  $('todos').classList.add('hidden');
 }
 
 // ── Navigation and polling ──────────────────────────────────────────────────
 function route() {
   const m = location.hash.match(/^#c\/([\w-]+)$/);
-  if (location.hash === '#todos') { if (current) closeConv(); showTodos(true); return; }
-  if (todosOn) showTodos(false);
+  const tm = location.hash.match(/^#t\/([\w-]+)$/);
+  if (tm) { if (current) closeConv(); openTodos(tm[1]); return; }
+  if (todosOn) { closeTodos(); if (!m) $('list').classList.remove('hidden'); }
   if (m) { if (current !== m[1]) openConv(m[1]); }
   else if (current) closeConv();
 }
