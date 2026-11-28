@@ -235,7 +235,7 @@
   </div>
   <div class="cbody">
   <div id="asleep" class="banner info hidden">
-    <span>This conversation isn't running on this computer.</span><button id="wake">Start</button>
+    <span id="asleeptext">This conversation isn't running on this computer.</span><button id="wake">Retry</button>
   </div>
   <div id="msgs" class="scroll"></div>
   <div id="screen" class="screen closed"><pre id="screentext"></pre></div>
@@ -387,11 +387,17 @@ function md(text) {
 // Listed in remote.json `machines`; each is another Equilibrium's page on the
 // Tailscale network. Switching just loads that page (it has its own login).
 let machinesSig = '';
+// Which machine this page runs on, in words: "the server" or "the computer".
+let hereName = '';
+function where() { return /serv/i.test(hereName) ? 'the server' : hereName ? 'the computer' : 'this computer'; }
 function renderMachines(list) {
   const sig = JSON.stringify(list);
   if (sig === machinesSig) return;
   machinesSig = sig;
   const box = $('machines');
+  const me = list.find(m => { try { return new URL(m.url).host === location.host; } catch { return false; } });
+  hereName = me ? me.name : '';
+  $('asleeptext').textContent = `This conversation isn't running on ${where()}.`;
   if (list.length < 2) { box.classList.add('hidden'); box.innerHTML = ''; return; }
   const here = (u) => { try { return new URL(u).host === location.host; } catch { return false; } };
   box.innerHTML = list.map((m, i) =>
@@ -415,7 +421,7 @@ async function refreshList() {
   if (sig === listSig) return;
   listSig = sig;
   if (!data.convs.length) {
-    $('rows').innerHTML = '<div class="empty">No open conversation in Equilibrium on this computer.<br>Start one above, or open one in the app.</div>';
+    $('rows').innerHTML = `<div class="empty">No open conversation in Equilibrium on ${where()}.<br>Start one above, or open one in the app.</div>`;
     return;
   }
   // Projects (by folder) with their conversations, in the order first seen.
@@ -477,7 +483,9 @@ function loadDraft(id) { try { return localStorage.getItem(draftKey(id)) || ''; 
 function saveDraft(id, v) { try { v ? localStorage.setItem(draftKey(id), v) : localStorage.removeItem(draftKey(id)); } catch (_) {} }
 
 function openConv(id) {
-  current = id; convSig = ''; screenOn = false; hasQuestion = false; lastItems = [];
+  current = id; convSig = ''; screenOn = false; wokeFor = '';
+  $('asleeptext').textContent = `This conversation isn't running on ${where()}.`;
+  hasQuestion = false; lastItems = [];
   $('msgs').innerHTML = '<div class="empty">Loading…</div>';
   $('ctitle').textContent = ''; $('csub').textContent = ''; $('cstate').textContent = '';
   $('box').value = loadDraft(id);
@@ -562,6 +570,7 @@ async function refreshConv(first) {
     const h = data.head;
     const wasWorking = working;
     live = h.live; working = h.working;
+    if (!live && wokeFor !== id) wakeConv(id);
     $('ctitle').textContent = h.title;
     if (h.cwd) convCwd[id] = h.cwd;
     if (data.model) $('csub').dataset.model = data.model.replace(/^claude-/, '').replace(/\[.*$/, '');
@@ -578,7 +587,7 @@ async function refreshConv(first) {
     }
     applyChrome();
   } catch (e) {
-    if (e.status === 404 && id === current) { toast("This conversation is no longer open on this computer."); location.hash = ''; }
+    if (e.status === 404 && id === current) { toast(`This conversation is no longer open on ${where()}.`); location.hash = ''; }
   } finally {
     convBusy = false;
   }
@@ -610,7 +619,7 @@ $('scr').addEventListener('click', () => {
 async function pressKey(k) {
   if (!current) return;
   try { await api('/api/key/' + current, { key: k }); }
-  catch (e) { toast(e.status === 409 ? "The conversation isn't running on this computer." : "Key not sent."); }
+  catch (e) { toast(e.status === 409 ? `The conversation isn't running on ${where()}.` : "Key not sent."); }
   setTimeout(() => { refreshConv(); refreshScreen(); }, 400);
 }
 $('keys').addEventListener('click', (e) => { const b = e.target.closest('button[data-k]'); if (b) pressKey(b.dataset.k); });
@@ -622,10 +631,16 @@ $('msgs').addEventListener('click', (e) => {
   if (!screenOn) { screenOn = true; applyChrome(); }
 });
 
-$('wake').addEventListener('click', async () => {
-  try { await api('/api/wake/' + current, {}); toast('Starting… a few seconds.'); }
-  catch (_) { toast("The computer didn't respond."); }
-});
+// An asleep conversation is started as soon as it is opened; the banner then
+// says so, and its button stays as a retry.
+let wokeFor = '';
+async function wakeConv(id) {
+  wokeFor = id;
+  $('asleeptext').textContent = `Starting the conversation on ${where()}… a few seconds.`;
+  try { await api('/api/wake/' + id, {}); }
+  catch (_) { if (id === current) $('asleeptext').textContent = `${where() === 'the server' ? 'The server' : 'The computer'} didn't respond.`; }
+}
+$('wake').addEventListener('click', () => { if (current) wakeConv(current); });
 
 const box = $('box');
 function grow() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, innerHeight * 0.34) + 'px'; }
@@ -645,7 +660,7 @@ $('send').addEventListener('click', async () => {
     m.scrollTop = m.scrollHeight;
     setTimeout(refreshConv, 700);
   } catch (e) {
-    toast(e.status === 409 ? "The conversation isn't running on this computer." : "Message not sent. Try again.");
+    toast(e.status === 409 ? `The conversation isn't running on ${where()}.` : "Message not sent. Try again.");
   }
   sending = false; $('send').disabled = !live;
 });
