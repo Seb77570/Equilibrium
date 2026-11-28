@@ -1,9 +1,33 @@
-import { LayoutDashboard, Settings, FolderClosed, Github, Globe, Terminal, Plus, X, ListTodo, ChevronDown, ChevronRight, ChevronUp, History, Sparkles, Clock, Pause } from "lucide-react";
+import { LayoutDashboard, FolderClosed, Github, Globe, Terminal, Plus, X, ListTodo, ChevronDown, ChevronRight, ChevronUp, History, Sparkles, Clock, Pause, NotebookPen, GitBranch } from "lucide-react";
 import { useState, useEffect } from 'react';
-import { useWorkspaceStore, Workspace, LayoutNode, TabConfig, TabColor } from '@/app/store/workspaceStore';
+import {
+  useWorkspaceStore,
+  Workspace,
+  LayoutNode,
+  TabConfig,
+  TabColor,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+} from '@/app/store/workspaceStore';
 import { useTimeStore } from '@/app/store/timeStore';
 import { BackdateStartModal } from './ProjectCard';
 import { invoke } from '@tauri-apps/api/core';
+import SidebarAddressGroup from './SidebarAddressGroup';
+import AppLogo from './AppLogo';
+import AliasIcon from './AliasIcon';
+import AddShortcutButton from './AddShortcutButton';
+import { SETTINGS_CHANGED } from '@/lib/settings';
+import EditShortcutButton from './EditShortcutButton';
+import { flashClick } from '@/lib/clickFlash';
+import { ProjectAlias, PROJECTS_CHANGED, aliasTarget, openAlias, removeProjectAlias } from '@/lib/aliases';
+import { usePortStore } from '@/app/store/portStore';
+
+/** The line between two groups of a workspace's rail. Inset from the rail's
+ *  own left border so the two never touch and read as one bent line. */
+function GroupRule() {
+  return <div aria-hidden className="my-2 ml-1 mr-2 border-t border-white/15" />;
+}
 
 // Background+text classes per tab color, for the Claude sub-tab rows in the
 // sidebar. Mirrors TabPane's TAB_COLOR_CLASSES so a tab tinted green there
@@ -74,6 +98,15 @@ function findPaneIdForTab(node: LayoutNode, tabId: string): string | null {
 // Read/idle → nothing.
 // Agent status (working / finished-unread) is rendered as a ring around the
 // row or pill — see .ai-ring-* in globals.css.
+// Git speaks English and in git terms. The one refusal that actually happens
+// here — a dirty working tree blocking the switch — gets said plainly instead.
+function friendlyGitError(raw: string): string {
+  if (/would be overwritten|local changes|commit your changes/i.test(raw)) {
+    return "Can't switch branches: commit your current changes first.";
+  }
+  return raw;
+}
+
 function aiRingClass(working: boolean, unread: boolean): string {
   return working ? 'ai-ring-working' : unread ? 'ai-ring-done' : '';
 }
@@ -84,9 +117,44 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
-  const { workspaces, activeWorkspaceId, setActiveWorkspace, addWorkspace, removeWorkspace, renameWorkspace, projectStatuses, agentStatus, agentUnread, setActiveTab, renameTab, setTabColor, removeTab } = useWorkspaceStore();
+  const { workspaces, activeWorkspaceId, setActiveWorkspace, addWorkspace, removeWorkspace, renameWorkspace, projectStatuses, gitBranches, setGitBranch, agentStatus, agentUnread, setActiveTab, renameTab, setTabColor, removeTab } = useWorkspaceStore();
+  // Addresses live in their own store; the rail needs the count to know
+  // whether to draw a rule above that group.
+  const addressesByProject = usePortStore((s) => s.addresses);
+  // Clamped on read as well as on write: a width restored from an older
+  // session file never went through setSidebarWidth.
+  const sidebarWidth = useWorkspaceStore((s) =>
+    Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, s.sidebarWidth || SIDEBAR_DEFAULT_WIDTH))
+  );
+  const setSidebarWidth = useWorkspaceStore((s) => s.setSidebarWidth);
+  // Width resize: dragging moves a guide line and the width lands on release.
+  // Same reason as the workspace's side panels — resizing continuously would
+  // re-lay out every terminal in the window on each mouse move.
+  const [widthDrag, setWidthDrag] = useState<{ startX: number; x: number } | null>(null);
+
+  const startWidthDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const x = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, e.clientX));
+    setWidthDrag({ startX: x, x });
+  };
+  const moveWidthDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    setWidthDrag((d) =>
+      d ? { ...d, x: Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, e.clientX)) } : d
+    );
+  };
+  const endWidthDrag = () => {
+    // A plain click on the edge shouldn't nudge the width by the few pixels
+    // between the border and where it was grabbed.
+    if (widthDrag && Math.abs(widthDrag.x - widthDrag.startX) >= 2) setSidebarWidth(widthDrag.x);
+    setWidthDrag(null);
+  };
+
   // Right-click color picker for a conversation row (mirrors TabPane's).
   const [convColorMenu, setConvColorMenu] = useState<{ wId: string; tabId: string; top: number; left: number } | null>(null);
+  // Branch switcher opened from the little branch button above a workspace.
+  const [branchMenu, setBranchMenu] = useState<{ wId: string; path: string; top: number; left: number; list: string[]; busy?: boolean; error?: string } | null>(null);
   // Workspaces are expanded by default; we track the ones the user collapsed.
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Set<string>>(new Set());
   const [showAddMenu, setShowAddMenu] = useState(false);
@@ -103,9 +171,14 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
   useEffect(() => {
     invoke('get_projects').then((res: any) => setProjects(res)).catch(console.error);
     invoke('get_dashboard_config').then((res: any) => setDashboardConfig(res)).catch(console.error);
-    invoke<any>('get_settings').then((res) => {
-      if (res.default_agent_command) setDefaultAgentCommand(res.default_agent_command);
-    }).catch(console.error);
+    // Re-read when the settings change (e.g. the first-launch Claude choice).
+    const loadSettings = () =>
+      invoke<any>('get_settings').then((res) => {
+        if (res.default_agent_command) setDefaultAgentCommand(res.default_agent_command);
+      }).catch(console.error);
+    loadSettings();
+    window.addEventListener(SETTINGS_CHANGED, loadSettings);
+    return () => window.removeEventListener(SETTINGS_CHANGED, loadSettings);
   }, []);
 
   // Keep Claude tab names in sync with the conversation's ai-title. (Working/
@@ -118,11 +191,15 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
       for (const w of useWorkspaceStore.getState().workspaces) {
         const projectPath = w.metadata?.projectPath;
         if (!projectPath) continue;
+        // Branch label above the pill. Reading .git/HEAD is ~30 bytes, so it
+        // rides the same 10s tick instead of earning its own timer.
+        invoke<string | null>('git_branch', { path: projectPath })
+          .then((b) => { if (!cancelled) setGitBranch(projectPath, b ?? null); })
+          .catch(() => { /* not a repo — leave the label off */ });
         for (const tab of Object.values(w.allTabs)) {
-          if (!tab.agentSessionId || !tab.agentEnv) continue;
+          if (!tab.agentSessionId) continue;
           try {
             const meta = await invoke<any>('read_session_title', {
-              env: tab.agentEnv,
               projectPath,
               sessionId: tab.agentSessionId,
             });
@@ -142,7 +219,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
     refreshSessions();
     const iv = setInterval(refreshSessions, 10000);
     return () => { cancelled = true; clearInterval(iv); };
-  }, [renameTab]);
+  }, [renameTab, setGitBranch]);
 
   const handleAddWorkspace = (project?: any, shell?: string, isBrowser?: boolean) => {
     console.log('[Sidebar] handleAddWorkspace:', { project, shell, isBrowser });
@@ -159,7 +236,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
     
     addWorkspace({
       id: workspaceId,
-      name: project ? project.name : isBrowser ? 'Browser Workspace' : `Terminal (${shell === 'wsl' ? 'WSL' : 'PS'})`,
+      name: project ? project.name : isBrowser ? 'Browser Workspace' : 'Terminal',
       layout: {
         id: paneId,
         type: 'pane',
@@ -170,7 +247,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
         [tabId]: {
           id: tabId,
           type: isBrowser ? 'browser' : 'terminal',
-          title: isBrowser ? 'Browser' : (shell === 'wsl' ? 'WSL' : 'PowerShell'),
+          title: isBrowser ? 'Browser' : 'PowerShell',
           cwd: project ? project.path : undefined,
           url: project?.port ? `http://localhost:${project.port}` : undefined,
           shell,
@@ -205,13 +282,42 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
   };
 
   return (
-    <aside className="w-64 glass-sidebar h-full p-6 flex flex-col z-50 relative">
+    <aside
+      style={{ width: sidebarWidth }}
+      className="glass-sidebar h-full p-6 flex flex-col z-50 relative shrink-0"
+    >
+      {/* Right edge: drag to resize, double-click for the default width. The
+          sidebar sits at x=0, so the pointer's own x is the width. */}
+      <div
+        onPointerDown={startWidthDrag}
+        onPointerMove={moveWidthDrag}
+        onPointerUp={endWidthDrag}
+        onPointerCancel={endWidthDrag}
+        onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+        title="Drag to resize · double-click: default width"
+        className="absolute right-0 top-0 bottom-0 w-1.5 translate-x-1/2 z-[60] cursor-col-resize touch-none hover:bg-brand/40 transition-colors"
+      />
+      {widthDrag && (
+        <>
+          {/* Full-window layer so the cursor stays a resize cursor and nothing
+              else reacts to the pointer while dragging. */}
+          <div className="fixed inset-0 z-[400] cursor-col-resize" />
+          <div
+            className="fixed top-0 bottom-0 w-px bg-brand z-[401] pointer-events-none"
+            style={{ left: widthDrag.x }}
+          />
+        </>
+      )}
       <div className="mb-8 flex items-center space-x-3 px-2">
-        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-alive to-brand shadow-lg shadow-alive/30 flex-shrink-0" />
+        <AppLogo className="w-8 h-8 rounded-lg flex-shrink-0" />
         <span className="text-xl font-bold tracking-tight text-ink">Equilibrium</span>
       </div>
 
-      <nav className="flex-1 flex flex-col gap-6">
+      {/* min-h-0 is what makes the workspace list scrollable: a flex child
+          defaults to min-height:auto, so without it this nav refuses to
+          shrink below its content and the overflow-y-auto below never
+          gets a bounded height to scroll inside. */}
+      <nav className="flex-1 min-h-0 flex flex-col gap-6">
         {/* Main Nav */}
         <div className="space-y-2">
           <NavItem
@@ -232,11 +338,17 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
             active={activeView === 'todo'}
             onClick={() => onNavigate('todo')}
           />
+          <NavItem
+            icon={<NotebookPen size={20} />}
+            label="Notes"
+            active={activeView === 'notes'}
+            onClick={() => onNavigate('notes')}
+          />
         </div>
 
         {/* Workspaces Section */}
         <div className="flex flex-col flex-1 min-h-0">
-          <div className="flex items-center justify-between px-4 mb-2 relative z-[100]">
+          <div className="flex items-center justify-between px-4 mb-1.5 relative z-[100]">
             <span className="text-xs font-semibold text-ink-faint uppercase tracking-wider">Workspaces</span>
             <div className="relative">
               <button 
@@ -376,7 +488,14 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
             </div>
           </div>
           
-          <div className="space-y-1.5 overflow-y-auto custom-scrollbar px-[3px]">
+          {/* The 3px inset is clearance for the AI status ring, which is an
+              `outline` plus a `::before` at inset:-2px — both paint outside
+              the pill's box and would be shaved off by `overflow-y-auto`.
+              Vertical padding matters as much as horizontal: without it the
+              first workspace loses the top of its ring, and the last one the
+              bottom. The header above gives back the 3px so the gap under
+              "Workspaces" stays where it was. */}
+          <div className="space-y-3 overflow-y-auto custom-scrollbar p-[3px]">
             {workspaces.map(w => {
               const isActive = activeView === 'workspaces' && activeWorkspaceId === w.id;
               const claudeTabs = Object.values(w.allTabs).filter(t => t.agentSessionId);
@@ -384,8 +503,77 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
               const expanded = !collapsedWorkspaces.has(w.id);
               const anyWorking = claudeTabs.some(t => agentStatus[t.agentSessionId!] === 'working');
               const anyUnread = claudeTabs.some(t => agentUnread[t.agentSessionId!]);
+              const branch = w.metadata?.projectPath ? gitBranches[w.metadata.projectPath] : undefined;
+              // The expanded rail is grouped by kind: conversations, plain
+              // terminals, browsers, then the project's addresses. A project
+              // workspace always has the last group (even with zero tabs
+              // open), so the expand badge can't be hidden on `hasClaude`.
+              const termTabs = Object.values(w.allTabs).filter(t => t.type === 'terminal' && !t.agentSessionId);
+              const webTabs = Object.values(w.allTabs).filter(t => t.type === 'browser');
+              const addressCount = w.metadata?.projectPath
+                ? (addressesByProject[w.metadata.projectPath]?.length ?? 0)
+                : 0;
+              const hasContent =
+                hasClaude || termTabs.length > 0 || webTabs.length > 0 || addressCount > 0;
+              // Rows for terminals and browsers: same shape as a conversation
+              // row (click = show, hover = close) minus the AI-only parts.
+              const renderPlainTab = (t: TabConfig, Icon: typeof Terminal) => {
+                const pane = findContainingPane(w.layout, t.id);
+                const isTabActive =
+                  pane !== null && pane.type === 'pane' &&
+                  pane.activeTabId === t.id &&
+                  activeView === 'workspaces' &&
+                  activeWorkspaceId === w.id;
+                return (
+                  <div
+                    key={t.id}
+                    onClick={() => openClaudeTab(w, t)}
+                    title={t.title}
+                    className={`group/conv relative flex items-center gap-2 px-2 py-1 text-[11px] font-normal cursor-pointer transition-colors ${
+                      isTabActive ? 'bg-[#CDD3DB] text-[#14171C]' : 'text-white/35 hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    <Icon size={10} className="shrink-0 opacity-70" />
+                    <span className="truncate flex-1">{t.title}</span>
+                    <span className="relative w-3 h-3 shrink-0">
+                      <button
+                        onClick={(e) => { e.stopPropagation(); removeTab(w.id, t.id); }}
+                        title="Close tab"
+                        className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/conv:opacity-100 transition-opacity hover:bg-white/15 hover:text-white"
+                      >
+                        <X size={10} />
+                      </button>
+                    </span>
+                  </div>
+                );
+              };
               return (
                 <div key={w.id}>
+                  {/* Branch label — sits directly on top of the pill, left
+                      aligned and deliberately quiet: it's context, not a
+                      control. Absent when the folder isn't a git repo. */}
+                  {branch && (
+                    <button
+                      title="Switch branch"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        const path = w.metadata?.projectPath;
+                        if (!path) return;
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setBranchMenu({ wId: w.id, path, top: r.bottom + 4, left: r.left, list: [], busy: true });
+                        try {
+                          const list = await invoke<string[]>('git_branches', { path });
+                          setBranchMenu((m) => (m && m.wId === w.id ? { ...m, list, busy: false } : m));
+                        } catch (err) {
+                          setBranchMenu((m) => (m && m.wId === w.id ? { ...m, busy: false, error: String(err) } : m));
+                        }
+                      }}
+                      className="flex items-center gap-1 pl-2 pb-[2px] max-w-full text-[10px] leading-none text-ink-faint hover:text-ink transition-colors"
+                    >
+                      <GitBranch size={10} className="shrink-0" />
+                      <span className="truncate">{branch}</span>
+                    </button>
+                  )}
                   {/* Workspace row: active = dark blue gradient (brand sky →
                       cyan family), inactive = gray raised surface — both
                       clearly distinct from the flat dark Claude sub-tab list
@@ -396,8 +584,14 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                   <div
                     onClick={() => {
                       // Expand/collapse lives exclusively on the edge badge —
-                      // clicking the pill always just opens the workspace.
+                      // clicking the pill opens the workspace on its dashboard
+                      // tab (conversations + addresses), which is the workspace's
+                      // home page. Workspaces without one (a bare terminal or
+                      // browser workspace) just come to the front.
                       setActiveWorkspace(w.id);
+                      const dash = Object.values(w.allTabs).find(t => t.type === 'ai-dashboard');
+                      const dashPane = dash ? findPaneIdForTab(w.layout, dash.id) : null;
+                      if (dash && dashPane) setActiveTab(w.id, dash.id, dashPane);
                       onNavigate('workspaces');
                     }}
                     onDoubleClick={(e) => {
@@ -406,12 +600,12 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                       setEditingName(w.name);
                     }}
                     className={`
-                      relative px-2 py-1.5 rounded-lg border
+                      relative px-2 py-1.5 rounded-none border
                       transition-all duration-200 cursor-pointer group
                       ${isActive
-                        ? "bg-gradient-to-r from-sky-900 to-cyan-900 border-sky-700/50 text-sky-50 shadow-lg"
-                        : "bg-surface-hi border-line text-ink-dim hover:border-sky-700/50 hover:text-ink"}
-                      ${hasClaude && !expanded ? 'mb-5' : ''}
+                        ? "bg-[#2E353F] border-white/25 text-ink shadow-lg"
+                        : "bg-surface-hi border-line text-ink-dim hover:border-white/15 hover:text-ink"}
+                      ${hasContent && !expanded ? 'mb-5' : ''}
                       ${hasClaude ? `ai-ring-subtle ${aiRingClass(anyWorking, anyUnread)}` : ''}
                     `}
                   >
@@ -436,7 +630,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                             setEditingWorkspaceId(null);
                           }
                         }}
-                        className="flex-1 bg-black/50 text-sm text-white px-1 outline-none border border-blue-500 rounded"
+                        className="flex-1 bg-black/50 text-sm text-white px-1 outline-none border border-white/40 rounded-none"
                       />
                     ) : (
                       <span className="font-semibold text-sm truncate flex-1 text-center select-none tracking-tight">{w.name}</span>
@@ -444,8 +638,9 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
 
                     </div>
 
-                    {/* Line 2 — segmented action bar: chrono · backdate · close. */}
+                    {/* Line 2 — segmented action bar: chrono · backdate · close, then the shortcuts row. */}
                     <WorkspaceActionBar
+                      workspaceId={w.id}
                       projectPath={w.metadata?.projectPath}
                       onClose={() => removeWorkspace(w.id)}
                     />
@@ -454,14 +649,14 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                         edge — the ONLY control for the conversation list.
                         Chevron down = expand, up = collapse. White ring,
                         blue fill when the workspace is selected. */}
-                    {hasClaude && (
+                    {hasContent && (
                       <button
                         onClick={(e) => { e.stopPropagation(); toggleExpanded(w.id); }}
                         onDoubleClick={(e) => e.stopPropagation()}
-                        title={expanded ? 'Hide conversations' : 'Show conversations'}
+                        title={expanded ? 'Hide contents' : 'Show contents'}
                         className={`absolute -bottom-[18px] left-1/2 -translate-x-1/2 w-5 h-5 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
                           isActive
-                            ? 'bg-sky-800 border-white/60 text-white hover:bg-sky-700'
+                            ? 'bg-[#2E353F] border-white/60 text-white hover:bg-[#39414D]'
                             : 'bg-surface-hi border-white/30 text-white/70 hover:border-white/60 hover:text-white'
                         }`}
                       >
@@ -470,13 +665,14 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                     )}
                   </div>
 
-                  {hasClaude && expanded && (
+                  {hasContent && expanded && (
                     // Sub-tab list: smaller + dimmer than the workspace card
                     // so it reads as a child group, not another peer entry.
                     // pt-5 (not a margin on the pill) so the left rail runs
                     // uninterrupted from the pill's bottom edge down to the
                     // first conversation.
-                    <div className="ml-[18px] pt-5 mb-1 space-y-0.5 border-l border-white/25 pl-2">
+                    <div className="ml-[18px] pt-5 mb-1 border-l border-white/25 pl-2">
+                      <div className="space-y-0.5">
                       {claudeTabs.map(t => {
                         const working = agentStatus[t.agentSessionId!] === 'working';
                         const unread = !!agentUnread[t.agentSessionId!];
@@ -491,13 +687,14 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                           activeView === 'workspaces' &&
                           activeWorkspaceId === w.id;
                         const color = t.color && t.color !== 'default' ? t.color : null;
-                        // The ACTIVE conversation always wears the same blue
-                        // gradient as the active workspace pill — a custom tab
-                        // color is demoted to a small dot on the right so the
-                        // "you are here" blue stays unmistakable. Inactive
-                        // rows keep their tinted/plain treatment.
+                        // The ACTIVE conversation is inverted: light grey
+                        // ground, soft black text. No hue at all, so the only
+                        // colors left in this rail are the per-tab dots. A
+                        // custom tab color is demoted to that dot so the
+                        // "you are here" row stays unmistakable. Inactive rows
+                        // keep their tinted/plain treatment.
                         const rowClass = isTabActive
-                          ? 'bg-gradient-to-r from-sky-900 to-cyan-900 text-sky-50'
+                          ? 'bg-[#CDD3DB] text-[#14171C]'
                           : color
                             ? SUB_TAB_COLOR_CLASSES[color].inactive
                             : 'text-white/35 hover:text-white hover:bg-white/5';
@@ -512,7 +709,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                               setConvColorMenu({ wId: w.id, tabId: t.id, top: e.clientY + 4, left: e.clientX });
                             }}
                             title={t.title}
-                            className={`group/conv relative flex items-center gap-2 px-2 py-1 rounded-lg text-[11px] font-normal cursor-pointer transition-colors ${rowClass} ${aiRingClass(working, unread)}`}
+                            className={`group/conv relative flex items-center gap-2 px-2 py-1 rounded-none text-[11px] font-normal cursor-pointer transition-colors ${rowClass} ${aiRingClass(working, unread)}`}
                           >
                             {/* Sparkles inherits the row text color when the
                                 row is tinted, so it matches the highlight. */}
@@ -534,7 +731,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                                   removeTab(w.id, t.id);
                                 }}
                                 title="Close conversation"
-                                className="absolute inset-0 flex items-center justify-center rounded opacity-0 group-hover/conv:opacity-100 transition-opacity hover:bg-white/15 hover:text-white"
+                                className="absolute inset-0 flex items-center justify-center rounded-none opacity-0 group-hover/conv:opacity-100 transition-opacity hover:bg-white/15 hover:text-white"
                               >
                                 <X size={10} />
                               </button>
@@ -542,6 +739,40 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                           </div>
                         );
                       })}
+                      </div>
+
+                      {/* Plain terminals, then browsers, then the project's
+                          addresses. Each group is set off by a rule rather than
+                          a gap alone: whitespace reads as "the list breathes",
+                          a line reads as "different things". The rule is drawn
+                          BEFORE a group and only when something precedes it,
+                          so the rail never opens or closes on a stray line. */}
+                      {termTabs.length > 0 && (
+                        <>
+                          {claudeTabs.length > 0 && <GroupRule />}
+                          <div className="space-y-0.5">
+                            {termTabs.map(t => renderPlainTab(t, Terminal))}
+                          </div>
+                        </>
+                      )}
+                      {webTabs.length > 0 && (
+                        <>
+                          {(claudeTabs.length > 0 || termTabs.length > 0) && <GroupRule />}
+                          <div className="space-y-0.5">
+                            {webTabs.map(t => renderPlainTab(t, Globe))}
+                          </div>
+                        </>
+                      )}
+                      {addressCount > 0 && (
+                        <>
+                          {(claudeTabs.length > 0 || termTabs.length > 0 || webTabs.length > 0) && (
+                            <GroupRule />
+                          )}
+                          <div className="space-y-0.5">
+                            <SidebarAddressGroup workspace={w} />
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -581,19 +812,6 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
               </button>
 
               <button 
-                onClick={() => handleAddWorkspace(pendingProject, 'wsl')}
-                className="flex items-center gap-4 p-4 bg-white/[0.02] hover:bg-white/10 border border-white/5 transition-all group w-full"
-              >
-                <div className="p-2 bg-white/5 text-white/40 group-hover:text-white transition-colors">
-                  <Terminal size={18} />
-                </div>
-                <div className="text-left">
-                  <span className="block text-xs font-bold text-white/70 group-hover:text-white uppercase tracking-wider">WSL Linux</span>
-                  <span className="text-[9px] text-white/20 uppercase tracking-tight">Ubuntu Environment</span>
-                </div>
-              </button>
-
-              <button 
                 onClick={() => handleAddWorkspace(pendingProject, undefined, true)}
                 className="flex items-center gap-4 p-4 bg-white/[0.02] hover:bg-white/10 border border-white/5 transition-all group w-full"
               >
@@ -615,6 +833,50 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
             </button>
           </div>
         </div>
+      )}
+
+      {/* ── Branch switcher (click the branch label above a workspace) ──── */}
+      {branchMenu && (
+        <>
+          <div className="fixed inset-0 z-[150]" onClick={() => setBranchMenu(null)} />
+          <div
+            className="fixed bg-[#18181b] border border-white/10 shadow-2xl p-1 z-[200] min-w-[180px] max-w-[300px] max-h-[300px] overflow-y-auto custom-scrollbar"
+            style={{ top: branchMenu.top, left: branchMenu.left }}
+          >
+            {branchMenu.busy && <div className="px-2 py-1.5 text-[11px] text-ink-faint">Loading…</div>}
+            {!branchMenu.busy && !branchMenu.error && branchMenu.list.length <= 1 && (
+              <div className="px-2 py-1.5 text-[11px] text-ink-faint">No other branch</div>
+            )}
+            {branchMenu.list.map((b) => {
+              const current = gitBranches[branchMenu.path] === b;
+              return (
+                <button
+                  key={b}
+                  disabled={current}
+                  onClick={async () => {
+                    try {
+                      await invoke('git_checkout', { path: branchMenu.path, branch: b });
+                      setGitBranch(branchMenu.path, b);
+                      setBranchMenu(null);
+                    } catch (err) {
+                      setBranchMenu((m) => (m ? { ...m, error: friendlyGitError(String(err)) } : m));
+                    }
+                  }}
+                  className={`w-full text-left px-2 py-1.5 text-[11px] truncate transition-colors ${
+                    current ? 'bg-white/10 text-ink cursor-default' : 'text-ink-dim hover:bg-white/10 hover:text-ink'
+                  }`}
+                >
+                  {b}
+                </button>
+              );
+            })}
+            {branchMenu.error && (
+              <div className="mt-1 border-t border-white/10 px-2 py-1.5 text-[10px] leading-snug text-rose-300 whitespace-pre-wrap">
+                {branchMenu.error}
+              </div>
+            )}
+          </div>
+        </>
       )}
 
       {/* ── Conversation color picker (right-click on a sidebar conv) ───── */}
@@ -670,18 +932,36 @@ function NavItem({ icon, label, active = false, onClick }: { icon: React.ReactNo
 }
 
 
-// Segmented action bar under the workspace name: three equal sections filling
-// the pill width — chrono toggle, backdate-start, close. Always rendered: it
-// used to unfold on hover, but the row growing under the cursor made the whole
-// list shift around, so the height is now constant and the padding tightened
-// instead. Workspaces without a bound project only get the close section.
+// Segmented action bar under the workspace name, three equal sections filling
+// the pill width: chrono toggle, backdate-start, close. The project's
+// shortcuts (aliases: folder, file or command) get their own row below, three
+// per line so they line up with the buttons above, and a "+" always closes
+// that row to add one of any kind. Always rendered: it used to unfold on
+// hover, but the row growing under the cursor made the whole list shift
+// around, so the height is constant. Workspaces without a bound project only get the close section.
 // Subscribes only to the boolean "is this project running?", so flipping
 // unrelated chronos doesn't re-render every row.
-function WorkspaceActionBar({ projectPath, onClose }: { projectPath?: string; onClose: () => void }) {
+function WorkspaceActionBar({ workspaceId, projectPath, onClose }: { workspaceId: string; projectPath?: string; onClose: () => void }) {
   const isRunning = useTimeStore((s) => (projectPath ? !!s.running[projectPath] : false));
   const toggle = useTimeStore((s) => s.toggle);
   const [backdating, setBackdating] = useState(false);
-  const base = 'flex items-center justify-center py-1 rounded-md transition-colors cursor-pointer';
+  // The project's shortcuts. Re-read when a dashboard card saves them.
+  const [shortcuts, setShortcuts] = useState<ProjectAlias[]>([]);
+  useEffect(() => {
+    if (!projectPath) return;
+    let cancelled = false;
+    const load = () =>
+      invoke<{ path: string; aliases?: ProjectAlias[] }[]>('get_projects')
+        .then((list) => { if (!cancelled) setShortcuts(list.find((p) => p.path === projectPath)?.aliases ?? []); })
+        .catch(() => {});
+    load();
+    window.addEventListener(PROJECTS_CHANGED, load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(PROJECTS_CHANGED, load);
+    };
+  }, [projectPath]);
+  const base = 'flex items-center justify-center py-1 rounded-none transition-colors cursor-pointer';
   return (
     <>
       <div
@@ -719,11 +999,48 @@ function WorkspaceActionBar({ projectPath, onClose }: { projectPath?: string; on
         <button
           onClick={onClose}
           title="Close workspace"
-          className={`${base} bg-black/20 text-white/50 hover:bg-black/40 hover:text-red-400`}
+          className={`${base} bg-black/20 text-red-400 hover:bg-red-500/20 hover:text-red-300`}
         >
           <X size={12} />
         </button>
       </div>
+      {projectPath && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="grid grid-cols-3 gap-1 mt-1"
+        >
+          {shortcuts.map((a) => (
+            // Hover shows a pencil top-left (edit the target) and a × top-right
+            // (remove the shortcut — only the shortcut, never what it points to).
+            <div key={a.id} className="relative group/sc flex">
+              <EditShortcutButton projectPath={projectPath} alias={a} />
+              <button
+                onClick={(e) => {
+                  flashClick(e.currentTarget);
+                  openAlias(a, projectPath, workspaceId).catch((err) => console.error('Failed to open alias:', err));
+                }}
+                title={`${a.name} — ${aliasTarget(a)}`}
+                className={`${base} w-full bg-black/20 text-white/50 hover:bg-black/40 hover:text-brand`}
+              >
+                <AliasIcon alias={a} size={12} />
+              </button>
+              <button
+                onClick={() => removeProjectAlias(projectPath, a.id).catch((err) => console.error('Remove shortcut failed:', err))}
+                title={`Remove shortcut “${a.name}”`}
+                className="absolute top-0 right-0 p-px text-white/50 hover:text-red-400 opacity-0 group-hover/sc:opacity-100 transition-opacity"
+              >
+                <X size={9} strokeWidth={3} />
+              </button>
+            </div>
+          ))}
+          {/* Always last: add a shortcut of any kind. */}
+          <AddShortcutButton
+            projectPath={projectPath}
+            className={`${base} bg-black/20 text-white/40 hover:bg-black/40 hover:text-brand`}
+          />
+        </div>
+      )}
       {backdating && projectPath && (
         <BackdateStartModal projectPath={projectPath} onClose={() => setBackdating(false)} />
       )}

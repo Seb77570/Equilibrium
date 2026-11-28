@@ -1,6 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { LinkText } from './LinkText';
+import { STATUS_STEPS, STEP_HEADING, StepArrows, statusAccent } from './todoStatus';
+import { useFlipMove } from './useFlipMove';
+import { todoTextClass, TodoColorMenu } from './todoColors';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ListTodo,
@@ -12,6 +16,8 @@ import {
   Check,
   Eraser,
   FolderOpen,
+  ChevronRight,
+  ChevronDown,
 } from 'lucide-react';
 import {
   DndContext,
@@ -32,12 +38,19 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import {
   Todo,
+  TodoColor,
+  colorRank,
   INBOX,
   SortMode,
   useTodoStore,
   useTodos,
   sortTodos,
   formatStamp,
+  isOpen,
+  needsReport,
+  nextStatus,
+  STATUS_LABEL,
+  TodoStatus,
 } from '@/app/store/todoStore';
 
 interface Project {
@@ -86,7 +99,15 @@ const SORT_LABELS: { mode: SortMode; label: string; hint: string }[] = [
 export default function TodoView() {
   useTodos();
   const todos = useTodoStore((s) => s.todos);
-  const { add, toggle, remove, reorder, togglePriority, setText, clearDone } = useTodoStore();
+  const {
+    add,
+    step,
+    remove,
+    reorder,
+    togglePriority,
+    setText,
+    clearDone,
+  } = useTodoStore();
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [sections, setSections] = useState<ProjectSection[]>([]);
@@ -94,7 +115,12 @@ export default function TodoView() {
   const [sortMode, setSortMode] = useState<SortMode>('manual');
   const [draft, setDraft] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
+  // The Done archive starts folded: it is history, and it grows forever.
+  const [showDone, setShowDone] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  // A task changing step slides to its new place (see useFlipMove).
+  const listRef = useRef<HTMLElement>(null);
+  const markMoved = useFlipMove(listRef);
 
   // Project list and section layout come from the same sources the Dashboard
   // reads, so the two views can never drift apart.
@@ -118,13 +144,16 @@ export default function TodoView() {
   const openCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const t of todos) {
-      if (t.done) continue;
+      if (!isOpen(t)) continue;
       counts.set(t.project_path, (counts.get(t.project_path) ?? 0) + 1);
     }
     return counts;
   }, [todos]);
 
-  const totalOpen = useMemo(() => todos.filter((t) => !t.done).length, [todos]);
+  const totalOpen = useMemo(() => todos.filter(isOpen).length, [todos]);
+  // Counted across every project regardless of the selected scope: what still
+  // needs announcing is the one thing you want to know without hunting for it.
+  const totalToReport = useMemo(() => todos.filter(needsReport).length, [todos]);
 
   // Same grouping as the Dashboard: sections in their configured order, each
   // listing its projects in section order, then anything not filed into a
@@ -168,12 +197,17 @@ export default function TodoView() {
     [todos, scope]
   );
 
-  const openTodos = useMemo(
-    () => sortTodos(visible.filter((t) => !t.done), sortMode),
+  // Everything still live — the four steps, archive excluded. The board shows
+  // these grouped by step, per project, so "to report" sits under the project
+  // it belongs to instead of in one pile at the bottom of the page.
+  const liveTodos = useMemo(
+    () => sortTodos(visible.filter((t) => t.status !== 'reported'), sortMode),
     [visible, sortMode]
   );
-  const doneTodos = useMemo(
-    () => sortTodos(visible.filter((t) => t.done), sortMode),
+  // Finished but unannounced, kept in its own band between the open work and
+  // the archive — this is the list you read out at a stand-up.
+  const reportedTodos = useMemo(
+    () => sortTodos(visible.filter((t) => t.status === 'reported'), sortMode),
     [visible, sortMode]
   );
 
@@ -184,7 +218,7 @@ export default function TodoView() {
   const blocks = useMemo<SectionBlock[]>(() => {
     if (scope !== ALL || sortMode !== 'manual') return [];
     const byProject = new Map<string, Todo[]>();
-    for (const t of openTodos) {
+    for (const t of liveTodos) {
       const list = byProject.get(t.project_path);
       if (list) list.push(t);
       else byProject.set(t.project_path, [t]);
@@ -214,7 +248,7 @@ export default function TodoView() {
     return result;
     // projectName reads `projects`, already pulled in via `grouped`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, sortMode, openTodos, grouped, ungrouped, projects]);
+  }, [scope, sortMode, liveTodos, grouped, ungrouped, projects]);
 
   const sensors = useSensors(
     // A few pixels of slop so a click on the checkbox isn't read as a drag.
@@ -230,7 +264,14 @@ export default function TodoView() {
     if (!over || active.id === over.id) return;
     const dragged = todos.find((t) => t.id === active.id);
     if (!dragged) return;
-    const ids = openTodos.filter((t) => t.project_path === dragged.project_path).map((t) => t.id);
+    // Colour groups are locked: a task only moves among tasks of its own
+    // colour, the way a tab only moves within its zone.
+    const target = todos.find((t) => t.id === over.id);
+    if (!target || colorRank(target) !== colorRank(dragged)) return;
+    if (target.status !== dragged.status) return;
+    const ids = liveTodos
+      .filter((t) => t.project_path === dragged.project_path && t.status === dragged.status)
+      .map((t) => t.id);
     const from = ids.indexOf(String(active.id));
     const to = ids.indexOf(String(over.id));
     if (from === -1 || to === -1) return;
@@ -251,9 +292,13 @@ export default function TodoView() {
   const rowProps = (t: Todo) => ({
     todo: t,
     stampMode: sortMode,
-    onToggle: () => toggle(t.id),
+    onStep: (direction: 1 | -1) => {
+      markMoved(t.id);
+      void step(t.id, direction);
+    },
     onPriority: () => togglePriority(t.id),
     onRemove: () => remove(t.id),
+    onColor: (c: TodoColor | null) => void useTodoStore.getState().setColor(t.id, c),
   });
 
   const editProps = (t: Todo) => ({
@@ -265,7 +310,7 @@ export default function TodoView() {
     },
   });
 
-  const isEmpty = openTodos.length === 0 && doneTodos.length === 0;
+  const isEmpty = liveTodos.length === 0 && reportedTodos.length === 0;
 
   return (
     <div className="max-w-6xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-700">
@@ -277,9 +322,17 @@ export default function TodoView() {
           <div>
             <h1 className="text-4xl font-bold text-white tracking-tight">To Do</h1>
             <p className="text-white/40 text-sm font-medium tracking-wide mt-1">
-              {totalOpen === 0
+              {totalOpen === 0 && totalToReport === 0
                 ? 'Nothing pending. Enjoy it.'
-                : `${totalOpen} open task${totalOpen > 1 ? 's' : ''} across your projects.`}
+                : totalOpen === 0
+                  ? 'All done — just the announcements left.'
+                  : `${totalOpen} open task${totalOpen > 1 ? 's' : ''} across your projects.`}
+              {totalToReport > 0 && (
+                <span className="text-amber-400/80">
+                  {' · '}
+                  {totalToReport} to report
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -346,7 +399,7 @@ export default function TodoView() {
         </nav>
 
         {/* ── List ─────────────────────────────────────────────────────── */}
-        <section className="flex-1 min-w-0">
+        <section ref={listRef} className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-4">
             <div className="flex-1 flex items-center gap-3 bg-surface border border-line rounded-xl px-4 py-3 focus-within:border-brand/50 transition-colors">
               <Plus size={16} className="text-white/30 flex-shrink-0" />
@@ -366,13 +419,13 @@ export default function TodoView() {
                 className="flex-1 bg-transparent text-sm text-ink placeholder:text-white/25 outline-none"
               />
             </div>
-            {doneTodos.length > 0 && (
+            {reportedTodos.length > 0 && (
               <button
                 onClick={() => clearDone(scope === ALL ? null : scope)}
-                title="Remove completed tasks"
+                title="Remove reported tasks. Anything still waiting to be announced is left alone."
                 className="flex items-center gap-2 px-3 py-3 rounded-xl border border-line text-white/40 hover:text-white hover:bg-surface-raised text-xs font-medium transition-colors"
               >
-                <Eraser size={14} /> Clear done
+                <Eraser size={14} /> Clear reported
               </button>
             )}
           </div>
@@ -412,7 +465,8 @@ export default function TodoView() {
                 onDragEnd={handleDragEnd}
               >
                 {blocks.length > 0 ? (
-                  // Grouped: section heading, then one sub-list per project.
+                  // Grouped: section heading, then one sub-list per project,
+                  // each project showing the four steps of its own board.
                   <div className="space-y-7">
                     {blocks.map((block) => (
                       <div key={block.id}>
@@ -433,7 +487,7 @@ export default function TodoView() {
                           />
                         </div>
 
-                        <div className="space-y-4">
+                        <div className="space-y-5">
                           {block.buckets.map((bucket) => (
                             <div key={bucket.path}>
                               <h3 className="text-xs font-semibold text-white/45 mb-1.5 px-1 truncate">
@@ -442,16 +496,12 @@ export default function TodoView() {
                                   {bucket.todos.length}
                                 </span>
                               </h3>
-                              <SortableContext
-                                items={bucket.todos.map((t) => t.id)}
-                                strategy={verticalListSortingStrategy}
-                              >
-                                <ul className="space-y-1.5">
-                                  {bucket.todos.map((t) => (
-                                    <SortableTodoRow key={t.id} {...rowProps(t)} {...editProps(t)} />
-                                  ))}
-                                </ul>
-                              </SortableContext>
+                              <StepGroups
+                                todos={bucket.todos}
+                                sortable={sortMode === 'manual'}
+                                rowProps={rowProps}
+                                editProps={editProps}
+                              />
                             </div>
                           ))}
                         </div>
@@ -459,49 +509,48 @@ export default function TodoView() {
                     ))}
                   </div>
                 ) : (
-                  // Flat: a single project's list, or any date-sorted view.
-                  <SortableContext
-                    items={openTodos.map((t) => t.id)}
-                    strategy={verticalListSortingStrategy}
-                  >
-                    <ul className="space-y-1.5">
-                      {openTodos.map((t) =>
-                        sortMode === 'manual' ? (
-                          <SortableTodoRow key={t.id} {...rowProps(t)} {...editProps(t)} />
-                        ) : (
-                          <TodoRow
-                            key={t.id}
-                            {...rowProps(t)}
-                            {...editProps(t)}
-                            showProject={scope === ALL}
-                            projectLabel={projectName(t.project_path)}
-                            projectColor={colorByPath.get(t.project_path)}
-                          />
-                        )
-                      )}
-                    </ul>
-                  </SortableContext>
+                  // One project, or a date-sorted view: the same four steps,
+                  // without the section/project headings above them.
+                  <StepGroups
+                    todos={liveTodos}
+                    sortable={sortMode === 'manual'}
+                    rowProps={rowProps}
+                    editProps={editProps}
+                    showProject={scope === ALL}
+                    projectLabel={projectName}
+                    projectColor={(path) => colorByPath.get(path)}
+                  />
                 )}
               </DndContext>
 
-              {doneTodos.length > 0 && (
-                <div className="mt-8">
-                  <h2 className="text-[10px] uppercase tracking-[0.2em] text-white/25 font-bold mb-3 px-1">
-                    Completed · {doneTodos.length}
-                  </h2>
-                  <ul className="space-y-1.5">
-                    {doneTodos.map((t) => (
-                      <TodoRow
-                        key={t.id}
-                        {...rowProps(t)}
-                        showProject={scope === ALL}
-                        projectLabel={projectName(t.project_path)}
-                        projectColor={colorByPath.get(t.project_path)}
-                      />
-                    ))}
-                  </ul>
-                </div>
-              )}
+              {/* Done: the archive. Always listed so the board has an end,
+                  always folded so finished work doesn't bury the live steps. */}
+              <div className="mt-8">
+                <button
+                  onClick={() => setShowDone((v) => !v)}
+                  className="flex items-center gap-2 text-[10px] uppercase tracking-[0.2em] text-white/25 hover:text-white/60 font-bold mb-3 px-1 transition-colors"
+                >
+                  {showDone ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  Done
+                  {reportedTodos.length > 0 && <span>· {reportedTodos.length}</span>}
+                </button>
+                {showDone &&
+                  (reportedTodos.length === 0 ? (
+                    <p className="px-1 text-xs text-white/20 italic">Nothing done yet.</p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {reportedTodos.map((t) => (
+                        <TodoRow
+                          key={t.id}
+                          {...rowProps(t)}
+                          showProject={scope === ALL}
+                          projectLabel={projectName(t.project_path)}
+                          projectColor={colorByPath.get(t.project_path)}
+                        />
+                      ))}
+                    </ul>
+                  ))}
+              </div>
             </>
           )}
         </section>
@@ -551,6 +600,79 @@ function RailGroup({
   );
 }
 
+/**
+ * A project's board: the four live steps, each with its heading, each shown
+ * even when empty.
+ *
+ * The empty ones carry their weight — "nothing is being tested right now" is
+ * something you want to see at a glance, and a column that appears and
+ * disappears makes the list jump around as tasks move.
+ */
+function StepGroups({
+  todos,
+  sortable,
+  rowProps,
+  editProps,
+  showProject,
+  projectLabel,
+  projectColor,
+}: {
+  todos: Todo[];
+  sortable: boolean;
+  rowProps: (t: Todo) => any;
+  editProps: (t: Todo) => any;
+  showProject?: boolean;
+  projectLabel?: (path: string) => string;
+  projectColor?: (path: string) => string | undefined;
+}) {
+  return (
+    <div className="space-y-3">
+      {STATUS_STEPS.map((status) => {
+        const list = todos.filter((t) => t.status === status);
+        const accent = statusAccent(status);
+        const rows = list.map((t, i) => (
+          <Fragment key={t.id}>
+            {/* A little air between colour groups. */}
+            {i > 0 && colorRank(t) !== colorRank(list[i - 1]) && <div aria-hidden className="h-2" />}
+            {sortable ? (
+              <SortableTodoRow {...rowProps(t)} {...editProps(t)} />
+            ) : (
+              <TodoRow
+                {...rowProps(t)}
+                {...editProps(t)}
+                showProject={showProject}
+                projectLabel={projectLabel?.(t.project_path)}
+                projectColor={projectColor?.(t.project_path)}
+              />
+            )}
+          </Fragment>
+        ));
+
+        return (
+          <div key={status}>
+            <h4
+              className={`flex items-center gap-1.5 text-[10px] uppercase tracking-[0.18em] font-bold mb-1.5 px-1 ${STEP_HEADING}`}
+            >
+              {accent.icon}
+              {STATUS_LABEL[status]}
+              {list.length > 0 && <span className="text-white/25 tabular-nums">{list.length}</span>}
+            </h4>
+            {list.length === 0 ? (
+              <p className="px-1 pb-0.5 text-[11px] text-white/15 italic">Nothing here.</p>
+            ) : sortable ? (
+              <SortableContext items={list.map((t) => t.id)} strategy={verticalListSortingStrategy}>
+                <ul className="space-y-1.5">{rows}</ul>
+              </SortableContext>
+            ) : (
+              <ul className="space-y-1.5">{rows}</ul>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function RailItem({
   label,
   icon,
@@ -596,7 +718,10 @@ interface RowProps {
   projectLabel?: string;
   /** Dashboard section color of the owning project, if it's in one. */
   projectColor?: string;
-  onToggle: () => void;
+  /** Right-click on the checkbox: set or clear the task's colour. */
+  onColor: (color: TodoColor | null) => void;
+  /** One step along the pipeline: +1 forward, -1 back. */
+  onStep: (direction: 1 | -1) => void;
   onPriority: () => void;
   onRemove: () => void;
   editing?: boolean;
@@ -612,16 +737,23 @@ function TodoRow({
   showProject,
   projectLabel,
   projectColor,
-  onToggle,
+  onStep,
   onPriority,
   onRemove,
+  onColor,
   editing,
   onStartEdit,
   onEndEdit,
   dragHandle,
 }: RowProps) {
   const [value, setValue] = useState(todo.text);
+  const [colorMenu, setColorMenu] = useState<{ top: number; left: number } | null>(null);
   useEffect(() => setValue(todo.text), [todo.text, editing]);
+
+  // Derived from `status`, not from the `done` mirror: one source of truth in
+  // the UI too, so a stale flag from an older file can't render a half-state.
+  const accent = statusAccent(todo.status);
+  const next = nextStatus(todo.status);
 
   // Show the date the list is currently sorted by, so the column always
   // explains the order on screen. The tooltip carries both, in full.
@@ -632,25 +764,29 @@ function TodoRow({
 
   return (
     <li
+      data-flip-id={todo.id}
+      // Every live step wears its own quiet tint, "to report" included: it is
+      // work like the rest, not a special case. Only the archive is greyed.
       className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl border transition-colors ${
-        todo.done
+        todo.status === 'reported'
           ? 'border-transparent bg-white/[0.02] hover:bg-white/[0.04]'
-          : 'border-line bg-surface hover:bg-surface-raised'
+          : `border-line bg-surface ${accent.row}`
       }`}
     >
       {dragHandle ?? <span className="w-4" />}
 
-      <button
-        onClick={onToggle}
-        title={todo.done ? 'Mark as not done' : 'Mark as done'}
-        className={`w-[18px] h-[18px] flex-shrink-0 rounded-md border flex items-center justify-center transition-colors ${
-          todo.done
-            ? 'bg-alive border-alive text-black'
-            : 'border-white/25 hover:border-alive text-transparent hover:text-alive/40'
-        }`}
-      >
-        <Check size={12} strokeWidth={3} />
-      </button>
+      {/* Up and down: the task's step, moved by hand in either direction. */}
+      <StepArrows status={todo.status} color={todo.color} onStep={onStep} onColorMenu={setColorMenu} />
+
+      {colorMenu && (
+        <TodoColorMenu
+          top={colorMenu.top}
+          left={colorMenu.left}
+          current={todo.color}
+          onPick={onColor}
+          onClose={() => setColorMenu(null)}
+        />
+      )}
 
       {editing && onEndEdit ? (
         <input
@@ -668,11 +804,13 @@ function TodoRow({
         <span
           onDoubleClick={onStartEdit}
           className={`flex-1 text-sm truncate ${
-            todo.done ? 'text-white/30 line-through' : 'text-ink'
+            todo.status === 'reported'
+              ? 'text-white/30 line-through'
+              : todoTextClass(todo.color) || 'text-ink'
           }`}
           title={todo.text}
         >
-          {todo.text}
+          <LinkText text={todo.text} target={{ projectPath: todo.project_path }} />
         </span>
       )}
 

@@ -5,22 +5,15 @@
 // where <encoded-cwd> is the absolute working directory with every
 // non-alphanumeric character replaced by '-'.
 //
-// Crucially the location AND the encoding differ per environment, because the
-// project lives at a different absolute path in each:
-//   • PowerShell / Windows : %USERPROFILE%\.claude\projects\C--Users-...
-//   • WSL                  : \\wsl.localhost\<distro>\home\<user>\.claude\projects\-mnt-c-...
-// So a single project can have two completely separate histories. The `env`
-// argument ("powershell" | "wsl") selects which one we read.
+// Everything runs in PowerShell, so the base is the Windows profile:
+//   %USERPROFILE%\.claude\projects
 
 use serde::Serialize;
 use std::fs;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use tauri::AppHandle;
-
-use crate::pty::windows_to_wsl_path;
 
 #[derive(Serialize, Clone)]
 pub struct SessionMeta {
@@ -33,7 +26,6 @@ pub struct SessionMeta {
     pub claude_name: Option<String>,
     pub last_activity: Option<String>, // ISO timestamp of the last transcript line
     pub git_branch: Option<String>,
-    pub env: String,
     pub mtime: Option<u64>, // file mtime (epoch secs) — used for sorting
 }
 
@@ -77,8 +69,8 @@ pub fn set_session_label(app: AppHandle, session_id: String, label: String) -> R
 // to that file under `name`. We scan the dir once per call and pick the
 // highest `updatedAt` per sessionId so a resumed session (new PID, new file)
 // reflects the latest rename rather than the oldest.
-fn read_session_names(env: &str) -> HashMap<String, String> {
-    let dir = match projects_base(env).and_then(|p| p.parent().map(|x| x.join("sessions"))) {
+fn read_session_names() -> HashMap<String, String> {
+    let dir = match projects_base().and_then(|p| p.parent().map(|x| x.join("sessions"))) {
         Some(d) => d,
         None => return HashMap::new(),
     };
@@ -126,92 +118,34 @@ fn encode_project_dir(p: &str) -> String {
         .collect()
 }
 
-// Resolve `<home>/.claude/projects` for the given environment.
-fn projects_base(env: &str) -> Option<PathBuf> {
-    if env == "wsl" {
-        wsl_projects_base()
-    } else {
-        // powershell / default → the Windows user profile.
-        let up = std::env::var("USERPROFILE").ok()?;
-        Some(PathBuf::from(up).join(".claude").join("projects"))
+// Resolve `<home>/.claude/projects` — the Windows user profile.
+fn projects_base() -> Option<PathBuf> {
+    let up = std::env::var("USERPROFILE").ok()?;
+    Some(PathBuf::from(up).join(".claude").join("projects"))
+}
+
+// The `.claude/projects/<encoded>` dir for this project.
+fn project_dir(project_path: &str) -> Option<PathBuf> {
+    Some(projects_base()?.join(encode_project_dir(project_path)))
+}
+
+/// The transcript file of one conversation. Looks where Claude should have
+/// put it for `cwd` first, then in every project dir (the cwd a tab was
+/// opened with and the one Claude recorded can differ in case or slashes).
+pub fn transcript_path(cwd: &str, session_id: &str) -> Option<PathBuf> {
+    let file = format!("{}.jsonl", session_id);
+    if let Some(p) = project_dir(cwd).map(|d| d.join(&file)) {
+        if p.exists() {
+            return Some(p);
+        }
     }
-}
-
-// Build (and cache) the UNC base for the default WSL distro:
-//   \\wsl.localhost\<distro>\<home>\.claude\projects
-fn wsl_projects_base() -> Option<PathBuf> {
-    static CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            let distro = wsl_default_distro()?;
-            let home = wsl_home()?; // e.g. "/home/sebastien"
-            let home_win = home.trim_start_matches('/').replace('/', "\\");
-            let base = format!(
-                r"\\wsl.localhost\{}\{}\.claude\projects",
-                distro, home_win
-            );
-            Some(PathBuf::from(base))
-        })
-        .clone()
-}
-
-#[cfg(target_os = "windows")]
-fn wsl_default_distro() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    // `wsl -l -q` lists distro names; the first is the default. Output is
-    // UTF-16LE on Windows, so decode it explicitly.
-    let out = std::process::Command::new("wsl.exe")
-        .args(["-l", "-q"])
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .output()
-        .ok()?;
-    let u16s: Vec<u16> = out
-        .stdout
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .collect();
-    let s = String::from_utf16_lossy(&u16s);
-    s.lines()
-        .map(|l| l.trim().trim_matches('\0').trim())
-        .find(|l| !l.is_empty())
-        .map(|l| l.to_string())
-}
-
-#[cfg(target_os = "windows")]
-fn wsl_home() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    let out = std::process::Command::new("wsl.exe")
-        .args(["-e", "bash", "-lc", "echo $HOME"])
-        .creation_flags(0x08000000)
-        .output()
-        .ok()?;
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
+    for entry in fs::read_dir(projects_base()?).ok()?.flatten() {
+        let p = entry.path().join(&file);
+        if p.exists() {
+            return Some(p);
+        }
     }
-}
-
-// Non-Windows builds (e.g. Linux dev) can't reach a Windows-side WSL distro.
-#[cfg(not(target_os = "windows"))]
-fn wsl_default_distro() -> Option<String> {
     None
-}
-#[cfg(not(target_os = "windows"))]
-fn wsl_home() -> Option<String> {
-    None
-}
-
-// The `.claude/projects/<encoded>` dir for this project in this environment.
-fn project_dir(env: &str, project_path: &str) -> Option<PathBuf> {
-    let base = projects_base(env)?;
-    let encoded = if env == "wsl" {
-        encode_project_dir(&windows_to_wsl_path(project_path))
-    } else {
-        encode_project_dir(project_path)
-    };
-    Some(base.join(encoded))
 }
 
 // Read the first `head_n` and last `tail_n` bytes, dropping partial lines at
@@ -275,7 +209,7 @@ fn sanitize_title(s: &str) -> String {
     }
 }
 
-fn parse_session_file(path: &Path, env: &str) -> Option<SessionMeta> {
+fn parse_session_file(path: &Path) -> Option<SessionMeta> {
     let session_id = path.file_stem()?.to_string_lossy().to_string();
     let mtime = fs::metadata(path)
         .ok()
@@ -347,23 +281,20 @@ fn parse_session_file(path: &Path, env: &str) -> Option<SessionMeta> {
         claude_name: None, // filled in by the caller from the sessions/ scan
         last_activity,
         git_branch,
-        env: env.to_string(),
         mtime,
     })
 }
 
-/// List all Claude conversations for `project_path` under environment `env`
-/// ("powershell" | "wsl"). Returns most-recent first. An empty list (rather
+/// List all Claude conversations for `project_path`. Returns most-recent first. An empty list (rather
 /// than an error) is returned when there is simply no history yet.
 // async so the (potentially slow, UNC/SMB) file reads run off Tauri's main
 // thread and don't delay terminal keystroke commands / pty-output delivery.
 #[tauri::command]
 pub async fn list_claude_sessions(
     app: AppHandle,
-    env: String,
     project_path: String,
 ) -> Result<Vec<SessionMeta>, String> {
-    let dir = match project_dir(&env, &project_path) {
+    let dir = match project_dir(&project_path) {
         Some(d) => d,
         None => return Ok(vec![]),
     };
@@ -373,14 +304,14 @@ pub async fn list_claude_sessions(
     };
     let labels = read_labels(&app);
     // One sessions/ scan per list call — cheap, even with hundreds of PID files.
-    let claude_names = read_session_names(&env);
+    let claude_names = read_session_names();
     let mut out = Vec::new();
     for entry in rd.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
         }
-        if let Some(mut meta) = parse_session_file(&path, &env) {
+        if let Some(mut meta) = parse_session_file(&path) {
             meta.label = labels.get(&meta.session_id).cloned();
             meta.claude_name = claude_names.get(&meta.session_id).cloned();
             out.push(meta);
@@ -422,11 +353,10 @@ pub async fn list_claude_sessions(
 #[tauri::command]
 pub async fn read_session_title(
     app: AppHandle,
-    env: String,
     project_path: String,
     session_id: String,
 ) -> Result<Option<SessionMeta>, String> {
-    let dir = match project_dir(&env, &project_path) {
+    let dir = match project_dir(&project_path) {
         Some(d) => d,
         None => return Ok(None),
     };
@@ -434,11 +364,11 @@ pub async fn read_session_title(
     if !path.exists() {
         return Ok(None);
     }
-    let mut meta = match parse_session_file(&path, &env) {
+    let mut meta = match parse_session_file(&path) {
         Some(m) => m,
         None => return Ok(None),
     };
     meta.label = read_labels(&app).get(&session_id).cloned();
-    meta.claude_name = read_session_names(&env).remove(&session_id);
+    meta.claude_name = read_session_names().remove(&session_id);
     Ok(Some(meta))
 }

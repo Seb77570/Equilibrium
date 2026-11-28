@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0B0D10">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.png">
+<title>Equilibrium</title>
+<style>
+  :root { --bg:#0B0D10; --panel:#14171C; --line:rgba(255,255,255,.08); --txt:#E8EAED; --dim:rgba(255,255,255,.45);
+          --green:#10B981; --box:#262A33; }
+  * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body { background: var(--bg); color: var(--txt); font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         overscroll-behavior: none; }
+  button { font: inherit; color: inherit; background: none; border: 0; }
+  .view { height: 100dvh; display: flex; flex-direction: column; max-width: 720px; margin: 0 auto; }
+  .hidden { display: none !important; }
+
+  .top { padding: calc(12px + env(safe-area-inset-top)) 14px 12px; border-bottom: 1px solid var(--line);
+         display: flex; align-items: center; gap: 10px; }
+  .top .t { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .top .s { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .grow { flex: 1; min-width: 0; }
+  .pill { font-size: 11px; padding: 4px 9px; border-radius: 99px; background: rgba(255,255,255,.07); color: var(--dim);
+          white-space: nowrap; }
+  .pill.ok { background: rgba(16,185,129,.15); color: #6ee7b7; }
+  .pill.bad { background: rgba(239,68,68,.15); color: #fca5a5; }
+  .seg { display: flex; background: var(--panel); border-radius: 9px; padding: 2px; }
+  .seg button { font-size: 12px; padding: 5px 9px; border-radius: 7px; color: var(--dim); }
+  .seg button.on { background: rgba(16,185,129,.18); color: #6ee7b7; font-weight: 600; }
+  .iconbtn { font-size: 13px; padding: 7px 10px; border-radius: 9px; background: var(--panel); color: var(--dim); }
+  .iconbtn.on { background: rgba(16,185,129,.18); color: #6ee7b7; }
+  .back { font-size: 26px; line-height: 1; padding: 0 8px 4px 2px; color: var(--dim); }
+
+  .scroll { flex: 1; overflow-y: auto; padding: 10px 12px 14px; -webkit-overflow-scrolling: touch; }
+  .proj { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--dim);
+          margin: 16px 4px 7px; }
+  .conv { width: 100%; text-align: left; background: var(--panel); border-radius: 11px; padding: 13px 12px;
+          margin-bottom: 8px; display: flex; align-items: center; gap: 10px; font-size: 15px; position: relative; }
+  .conv .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .conv .w { font-size: 11px; color: var(--dim); white-space: nowrap; }
+  .conv.asleep .n { color: var(--dim); }
+  .conv.done { outline: 1.5px solid var(--green); }
+  .conv.done .w { color: #6ee7b7; }
+  .conv.working { outline: 2px solid rgba(16,185,129,.25); }
+  .conv.working::before { content: ''; position: absolute; inset: -2px; border-radius: 13px; padding: 2px;
+    background: conic-gradient(from var(--a, 0deg), transparent 0 75%, var(--green) 90%, transparent);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude; animation: spin 1.6s linear infinite; pointer-events: none; }
+  @property --a { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+  @keyframes spin { to { --a: 360deg; } }
+  .empty { color: var(--dim); text-align: center; padding: 60px 20px; font-size: 14px; line-height: 1.6; }
+  .banner { margin: 10px 12px 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.4;
+            background: rgba(239,68,68,.12); color: #fca5a5; display: flex; gap: 10px; align-items: center; }
+  .banner.info { background: rgba(255,255,255,.06); color: var(--txt); }
+  .banner button { margin-left: auto; background: var(--green); color: #04130d; font-weight: 700; font-size: 13px;
+                   padding: 7px 12px; border-radius: 8px; white-space: nowrap; }
+
+  .me, .ai { max-width: 90%; padding: 9px 12px; border-radius: 14px; font-size: 15px; line-height: 1.45;
+             margin-bottom: 9px; overflow-wrap: anywhere; }
+  .me { background: #2b3a55; margin-left: auto; border-bottom-right-radius: 4px; white-space: pre-wrap; width: fit-content; }
+  .me.sending { opacity: .55; }
+  .ai { background: var(--panel); border-bottom-left-radius: 4px; }
+  .ai p { margin: 0 0 8px; } .ai p:last-child { margin-bottom: 0; }
+  .ai h4 { font-size: 15px; margin: 10px 0 6px; } .ai h4:first-child { margin-top: 0; }
+  .ai .li { padding-left: 16px; text-indent: -12px; margin-bottom: 4px; }
+  .ai code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; background: rgba(255,255,255,.08);
+             padding: 1px 4px; border-radius: 4px; }
+  .ai pre { background: #0d0f13; border-radius: 8px; padding: 9px; overflow-x: auto; margin: 0 0 8px; }
+  .ai pre code { background: none; padding: 0; font-size: 12px; white-space: pre; }
+  .ai a { color: #7dd3fc; }
+  .ai .tw { overflow-x: auto; margin-bottom: 8px; }
+  .ai table { border-collapse: collapse; font-size: 13px; }
+  .ai td, .ai th { border: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: top; }
+  .ai th { background: rgba(255,255,255,.05); }
+  .tool { font-size: 12px; color: var(--dim); margin: 0 4px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tool.run { color: #6ee7b7; }
+  .note { font-size: 12px; color: var(--dim); text-align: center; margin: 4px 0 10px; }
+  .ask { background: #1d2430; border: 1px solid rgba(255,255,255,.2); border-radius: 12px; padding: 11px;
+         margin-bottom: 9px; font-size: 14px; line-height: 1.4; }
+  .ask .q { margin-bottom: 4px; }
+  .ask .hint { font-size: 12px; color: var(--dim); margin-top: 8px; }
+  .ask button { display: block; width: 100%; text-align: left; background: var(--box); border: 1px solid var(--line);
+                border-radius: 9px; padding: 10px 11px; margin-top: 7px; font-size: 14px; }
+  .ask button small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; }
+
+  .screen { border-top: 1px solid var(--line); background: #06070a; height: 42dvh; overflow: auto; padding: 8px 10px; }
+  .screen pre { font-family: ui-monospace, Consolas, monospace; font-size: 10px; line-height: 1.25; white-space: pre; color: #cfd3da; }
+  .keys { display: flex; gap: 6px; padding: 8px 10px 0; }
+  .keys button { font-size: 12px; padding: 8px 11px; border-radius: 8px; background: var(--panel); color: var(--txt); }
+  .keys .stop { color: #fca5a5; margin-left: auto; }
+  .compose { border-top: 1px solid var(--line); padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
+             display: flex; gap: 8px; align-items: flex-end; }
+  .compose textarea { flex: 1; background: var(--box); border: 1px solid rgba(255,255,255,.35); border-radius: 14px;
+                      padding: 10px 12px; font: inherit; font-size: 16px; line-height: 1.35; color: #fff; outline: none;
+                      resize: none; max-height: 34dvh; }
+  .compose textarea:focus { border-color: rgba(255,255,255,.8); }
+  .compose textarea:disabled { opacity: .4; }
+  .send { width: 44px; height: 44px; border-radius: 50%; background: var(--green); color: #04130d; font-size: 20px;
+          font-weight: 700; flex-shrink: 0; }
+  .send:disabled { opacity: .35; }
+  .tabs { display: flex; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+  .tabs button { flex: 1; font-size: 13px; padding: 8px; border-radius: 9px; background: var(--panel); color: var(--dim); }
+  .tabs button.on { background: rgba(16,185,129,.18); color: #6ee7b7; font-weight: 600; }
+  .tadd { display: flex; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); align-items: center; }
+  .tadd select, .tadd input, .task select { background: var(--box); color: var(--txt); border: 1px solid var(--line);
+    border-radius: 9px; padding: 9px; font-size: 14px; }
+  .tadd select { max-width: 34%; }
+  .tadd input { flex: 1; min-width: 0; }
+  .task { background: var(--panel); border-radius: 11px; padding: 11px 12px; margin-bottom: 8px; }
+  .task .x { font-size: 14px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+  .task .x.prio::before { content: '★ '; color: #fbbf24; }
+  .task select { margin-top: 8px; padding: 5px 8px; font-size: 12px; }
+  .task.st-doing { border-left: 3px solid #38bdf8; }
+  .task.st-testing { border-left: 3px solid #a78bfa; }
+  .task.st-done { border-left: 3px solid var(--green); }
+  .toast { position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); background: #3b1d1d; color: #fecaca;
+           padding: 9px 14px; border-radius: 10px; font-size: 13px; z-index: 9; max-width: 90vw; text-align: center; }
+</style>
+</head>
+<body>
+
+<div id="list" class="view">
+  <div class="top">
+    <div class="t grow">Equilibrium</div>
+    <div id="machines" class="seg hidden"></div>
+    <span id="pc" class="pill">…</span>
+    <button id="logout" class="iconbtn">Quitter</button>
+  </div>
+  <div class="tabs"><button class="on">Conversations</button><button id="gotodos">Tâches</button></div>
+  <div id="rows" class="scroll"></div>
+</div>
+
+<div id="todos" class="view hidden">
+  <div class="top">
+    <div class="t grow">Equilibrium</div>
+    <span class="pill" id="tcount"></span>
+  </div>
+  <div class="tabs"><button id="goconvs">Conversations</button><button class="on">Tâches</button></div>
+  <div class="tadd">
+    <select id="tproj"></select>
+    <input id="ttext" placeholder="Nouvelle tâche…" />
+    <button id="tsave" class="send" aria-label="Ajouter">+</button>
+  </div>
+  <div id="trows" class="scroll"></div>
+</div>
+
+<div id="conv" class="view hidden">
+  <div class="top">
+    <button id="back" class="back" aria-label="Retour">‹</button>
+    <div class="grow"><div id="ctitle" class="t"></div><div id="csub" class="s"></div></div>
+    <span id="cstate" class="pill"></span>
+    <button id="scr" class="iconbtn">Écran</button>
+  </div>
+  <div id="asleep" class="banner info hidden">
+    <span>Cette conversation n'est pas démarrée sur cet ordinateur.</span><button id="wake">Démarrer</button>
+  </div>
+  <div id="msgs" class="scroll"></div>
+  <div id="screen" class="screen hidden"><pre id="screentext"></pre></div>
+  <div id="keys" class="keys hidden">
+    <button data-k="esc">Échap</button><button data-k="up">↑</button><button data-k="down">↓</button>
+    <button data-k="enter">Entrée</button><button data-k="tab">Tab</button>
+    <button id="stop" class="stop" data-k="esc">■ Arrêter</button>
+  </div>
+  <div class="compose">
+    <textarea id="box" rows="2" placeholder="Écris ou dicte ton message…"></textarea>
+    <button id="send" class="send" aria-label="Envoyer">↑</button>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ── Talking to the PC ───────────────────────────────────────────────────────
+async function api(path, body) {
+  const opts = { headers: { 'X-Equilibrium': '1' }, cache: 'no-store' };
+  if (body !== undefined) {
+    opts.method = 'POST';
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  if (r.status === 401) { location.reload(); throw new Error('login'); }
+  if (!r.ok) { const e = new Error(await r.text().catch(() => '')); e.status = r.status; throw e; }
+  return r.json();
+}
+
+let toastTimer = 0;
+function toast(msg) {
+  $('toast').textContent = msg;
+  $('toast').classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.add('hidden'), 3500);
+}
+
+function ago(secs) {
+  if (secs == null) return '';
+  if (secs < 60) return "à l'instant";
+  if (secs < 3600) return Math.floor(secs / 60) + ' min';
+  if (secs < 86400) return Math.floor(secs / 3600) + ' h';
+  return Math.floor(secs / 86400) + ' j';
+}
+
+// ── Minimal Markdown (Claude's replies) ─────────────────────────────────────
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+function md(text) {
+  const out = [];
+  const parts = text.split(/```/);
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) {
+      const body = part.replace(/^[^\n]*\n/, '');
+      out.push('<pre><code>' + esc(body.replace(/\n$/, '')) + '</code></pre>');
+      return;
+    }
+    const lines = part.split('\n');
+    let para = [];
+    const flush = () => { if (para.length) { out.push('<p>' + para.map(inline).join('<br>') + '</p>'); para = []; } };
+    for (let j = 0; j < lines.length; j++) {
+      const line = lines[j];
+      const t = line.trim();
+      if (!t) { flush(); continue; }
+      if (t.startsWith('|')) {
+        flush();
+        const rows = [];
+        while (j < lines.length && lines[j].trim().startsWith('|')) { rows.push(lines[j].trim()); j++; }
+        j--;
+        const cells = (r) => r.replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+        let html = '<div class="tw"><table>';
+        rows.forEach((r, k) => {
+          if (/^\|[\s:|-]+\|?$/.test(r)) return;
+          const tag = k === 0 && rows.length > 1 && /^\|[\s:|-]+\|?$/.test(rows[1]) ? 'th' : 'td';
+          html += '<tr>' + cells(r).map((c) => `<${tag}>${inline(c)}</${tag}>`).join('') + '</tr>';
+        });
+        out.push(html + '</table></div>');
+        continue;
+      }
+      const h = t.match(/^#{1,6}\s+(.*)$/);
+      if (h) { flush(); out.push('<h4>' + inline(h[1]) + '</h4>'); continue; }
+      const li = line.match(/^(\s*)([-*•]|\d+[.)])\s+(.*)$/);
+      if (li) {
+        flush();
+        const pad = Math.min(li[1].length, 8) * 6;
+        const mark = /\d/.test(li[2]) ? li[2] : '•';
+        out.push(`<div class="li" style="margin-left:${pad}px">${esc(mark)} ${inline(li[3])}</div>`);
+        continue;
+      }
+      para.push(t);
+    }
+    flush();
+  });
+  return out.join('');
+}
+
+// ── Computer switch (Ordi / Serveur) ────────────────────────────────────────
+// Listed in remote.json `machines`; each is another Equilibrium's page on the
+// Tailscale network. Switching just loads that page (it has its own login).
+let machinesSig = '';
+function renderMachines(list) {
+  const sig = JSON.stringify(list);
+  if (sig === machinesSig) return;
+  machinesSig = sig;
+  const box = $('machines');
+  if (list.length < 2) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  const here = (u) => { try { return new URL(u).host === location.host; } catch { return false; } };
+  box.innerHTML = list.map((m, i) =>
+    `<button data-i="${i}" class="${here(m.url) ? 'on' : ''}">${esc(m.name)}</button>`).join('');
+  box.querySelectorAll('button').forEach(b => b.onclick = () => {
+    const m = list[+b.dataset.i];
+    if (m && !here(m.url)) location.href = m.url;
+  });
+  box.classList.remove('hidden');
+}
+
+// ── List of conversations ───────────────────────────────────────────────────
+let listSig = '';
+async function refreshList() {
+  let data;
+  try { data = await api('/api/state'); }
+  catch (e) { if (e.message !== 'login') setPc(false, 'Injoignable'); return; }
+  setPc(data.pcOk, data.pcOk ? 'Connecté' : 'Equilibrium ne répond pas');
+  renderMachines(data.machines || []);
+  const sig = JSON.stringify(data.convs);
+  if (sig === listSig) return;
+  listSig = sig;
+  if (!data.convs.length) {
+    $('rows').innerHTML = '<div class="empty">Aucune conversation ouverte dans Equilibrium sur cet ordinateur.<br>Ouvre-en une sur cet ordinateur pour la retrouver ici.</div>';
+    return;
+  }
+  const groups = new Map();
+  for (const c of data.convs) {
+    if (!groups.has(c.project)) groups.set(c.project, []);
+    groups.get(c.project).push(c);
+  }
+  let html = '';
+  for (const [project, convs] of groups) {
+    html += `<div class="proj">${esc(project)}</div>`;
+    for (const c of convs) {
+      const cls = c.working ? 'working' : c.unread ? 'done' : !c.live ? 'asleep' : '';
+      const when = c.working ? 'travaille…' : c.unread ? 'fini · ' + ago(c.age) : !c.live ? 'en veille' : ago(c.age);
+      html += `<button class="conv ${cls}" data-id="${esc(c.id)}"><span class="n">${esc(c.title)}</span><span class="w">${esc(when)}</span></button>`;
+    }
+  }
+  $('rows').innerHTML = html;
+}
+function setPc(ok, label) {
+  $('pc').textContent = label;
+  $('pc').className = 'pill ' + (ok ? 'ok' : 'bad');
+}
+$('rows').addEventListener('click', (e) => {
+  const row = e.target.closest('.conv');
+  if (row) location.hash = '#c/' + row.dataset.id;
+});
+$('logout').addEventListener('click', async () => {
+  try { await api('/api/logout', {}); } catch (_) {}
+  location.reload();
+});
+
+// ── One conversation ────────────────────────────────────────────────────────
+let current = null;      // session id being shown
+let convSig = '';
+let screenOn = false;
+let hasQuestion = false;
+let live = true;
+let working = false;
+
+function draftKey(id) { return 'eq-draft-' + id; }
+function loadDraft(id) { try { return localStorage.getItem(draftKey(id)) || ''; } catch (_) { return ''; } }
+function saveDraft(id, v) { try { v ? localStorage.setItem(draftKey(id), v) : localStorage.removeItem(draftKey(id)); } catch (_) {} }
+
+function openConv(id) {
+  current = id; convSig = ''; screenOn = false; hasQuestion = false; lastItems = [];
+  $('msgs').innerHTML = '<div class="empty">Chargement…</div>';
+  $('ctitle').textContent = ''; $('csub').textContent = ''; $('cstate').textContent = '';
+  $('box').value = loadDraft(id);
+  $('list').classList.add('hidden');
+  $('conv').classList.remove('hidden');
+  applyChrome(); grow();
+  refreshConv(true);
+}
+function closeConv() {
+  current = null;
+  $('conv').classList.add('hidden');
+  $('list').classList.remove('hidden');
+  listSig = ''; refreshList();
+}
+
+function applyChrome() {
+  $('screen').classList.toggle('hidden', !screenOn);
+  $('scr').classList.toggle('on', screenOn);
+  $('keys').classList.toggle('hidden', !(screenOn || hasQuestion || working));
+  // With nothing to navigate, the only key worth showing is Stop.
+  for (const b of $('keys').querySelectorAll('button:not(.stop)')) b.classList.toggle('hidden', !(screenOn || hasQuestion));
+  $('stop').classList.toggle('hidden', !working);
+  $('asleep').classList.toggle('hidden', live);
+  $('box').disabled = !live;
+  $('send').disabled = !live;
+}
+
+function renderItems(items) {
+  let html = '';
+  let tools = [];
+  hasQuestion = false;
+  const flushTools = () => {
+    if (!tools.length) return;
+    const last = tools[tools.length - 1];
+    const label = last.brief || last.name;
+    const running = last.pending && working;
+    html += `<div class="tool ${running ? 'run' : ''}">⚙ ${tools.length} action${tools.length > 1 ? 's' : ''} · ${running ? 'en cours : ' : ''}${esc(label)}</div>`;
+    tools = [];
+  };
+  items.forEach((it, idx) => {
+    if (it.r === 't') {
+      if (it.name === 'AskUserQuestion' && Array.isArray(it.questions)) {
+        flushTools();
+        const qs = it.questions;
+        // Only a question nothing came after can still be answered.
+        const open = it.pending && idx === items.length - 1;
+        const simple = qs.length === 1 && !qs[0].multiSelect;
+        let card = '<div class="ask">';
+        qs.forEach((q) => {
+          card += `<div class="q"><b>Claude demande :</b> ${esc(q.question || '')}</div>`;
+          (q.options || []).forEach((o, i) => {
+            const body = `${i + 1}. ${esc(o.label || '')}${o.description ? `<small>${esc(o.description)}</small>` : ''}`;
+            card += open && simple ? `<button data-k="${i + 1}">${body}</button>` : `<button disabled style="opacity:.6">${body}</button>`;
+          });
+        });
+        if (open) {
+          hasQuestion = true;
+          card += `<div class="hint">${simple ? "Touche une réponse. Pour écrire autre chose, ouvre « Écran »." : "Plusieurs questions : ouvre « Écran » et réponds avec les touches."}</div>`;
+        }
+        html += card + '</div>';
+      } else {
+        tools.push(it);
+      }
+      return;
+    }
+    flushTools();
+    if (it.r === 'u') html += `<div class="me">${esc(it.text)}</div>`;
+    else if (it.r === 'a') html += `<div class="ai">${md(it.text)}</div>`;
+    else html += `<div class="note">${esc(it.text)}</div>`;
+  });
+  flushTools();
+  return html || '<div class="empty">Pas encore de message dans cette conversation.</div>';
+}
+
+let convBusy = false;
+async function refreshConv(first) {
+  if (!current || convBusy) return;
+  convBusy = true;
+  const id = current;
+  try {
+    const data = await api(`/api/conv/${id}?sig=${encodeURIComponent(convSig)}`);
+    if (id !== current) return;
+    const h = data.head;
+    const wasWorking = working;
+    live = h.live; working = h.working;
+    $('ctitle').textContent = h.title;
+    if (data.model) $('csub').dataset.model = data.model.replace(/^claude-/, '').replace(/\[.*$/, '');
+    $('csub').textContent = [h.project, $('csub').dataset.model].filter(Boolean).join(' · ');
+    $('cstate').textContent = !live ? 'en veille' : working ? 'travaille…' : 'prêt';
+    $('cstate').className = 'pill ' + (working ? 'ok' : '');
+    if (!data.unchanged || wasWorking !== working) {
+      if (!data.unchanged) lastItems = data.items;
+      const box = $('msgs');
+      const atBottom = first || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      box.innerHTML = renderItems(lastItems);
+      if (atBottom) box.scrollTop = box.scrollHeight;
+      convSig = data.sig;
+    }
+    applyChrome();
+  } catch (e) {
+    if (e.status === 404 && id === current) { toast("Cette conversation n'est plus ouverte sur cet ordinateur."); location.hash = ''; }
+  } finally {
+    convBusy = false;
+  }
+}
+let lastItems = [];
+
+async function refreshScreen() {
+  if (!current || !screenOn) return;
+  try {
+    const data = await api('/api/screen/' + current);
+    const pre = $('screentext');
+    const text = data.text == null ? "En attente de l'écran…" : data.text;
+    if (pre.textContent !== text) {
+      const sc = $('screen');
+      const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40;
+      pre.textContent = text;
+      if (atBottom) sc.scrollTop = sc.scrollHeight;
+    }
+  } catch (_) {}
+}
+
+$('back').addEventListener('click', () => { location.hash = ''; });
+$('scr').addEventListener('click', () => {
+  screenOn = !screenOn;
+  if (screenOn) { $('screentext').textContent = "En attente de l'écran…"; refreshScreen(); }
+  applyChrome();
+});
+
+async function pressKey(k) {
+  if (!current) return;
+  try { await api('/api/key/' + current, { key: k }); }
+  catch (e) { toast(e.status === 409 ? "La conversation n'est pas démarrée sur cet ordinateur." : "Touche non envoyée."); }
+  setTimeout(() => { refreshConv(); refreshScreen(); }, 400);
+}
+$('keys').addEventListener('click', (e) => { const b = e.target.closest('button[data-k]'); if (b) pressKey(b.dataset.k); });
+$('msgs').addEventListener('click', (e) => {
+  const b = e.target.closest('.ask button[data-k]');
+  if (!b) return;
+  pressKey(b.dataset.k);
+  // Show what the terminal did with it: menus differ, so let the user check.
+  if (!screenOn) { screenOn = true; applyChrome(); }
+});
+
+$('wake').addEventListener('click', async () => {
+  try { await api('/api/wake/' + current, {}); toast('Démarrage… quelques secondes.'); }
+  catch (_) { toast("L'ordinateur n'a pas répondu."); }
+});
+
+const box = $('box');
+function grow() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, innerHeight * 0.34) + 'px'; }
+box.addEventListener('input', () => { grow(); if (current) saveDraft(current, box.value); });
+
+let sending = false;
+$('send').addEventListener('click', async () => {
+  const text = box.value.replace(/\s+$/, '');
+  if (!text.trim() || !current || sending) return;
+  sending = true; $('send').disabled = true;
+  try {
+    await api('/api/send/' + current, { text });
+    box.value = ''; saveDraft(current, ''); grow();
+    const m = $('msgs');
+    if (m.querySelector('.empty')) m.innerHTML = '';
+    m.insertAdjacentHTML('beforeend', `<div class="me sending">${esc(text)}</div>`);
+    m.scrollTop = m.scrollHeight;
+    setTimeout(refreshConv, 700);
+  } catch (e) {
+    toast(e.status === 409 ? "La conversation n'est pas démarrée sur cet ordinateur." : "Message non envoyé. Réessaie.");
+  }
+  sending = false; $('send').disabled = !live;
+});
+
+// ── To-do list (same list as the app's To Do view) ──────────────────────────
+const STATUSES = [['todo', 'À faire'], ['doing', 'En cours'], ['testing', 'En test'], ['done', 'À annoncer'], ['reported', 'Fini']];
+const projName = (p) => p ? p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : 'Inbox';
+let todosOn = false, todosSig = '', todoProjects = [];
+
+async function refreshTodos() {
+  let data;
+  try { data = await api('/api/todos'); } catch (_) { return; }
+  const sig = JSON.stringify(data.todos);
+  if (sig === todosSig) return;
+  todosSig = sig;
+  const list = data.todos;
+  $('tcount').textContent = list.filter(t => t.status === 'todo' || t.status === 'doing' || t.status === 'testing').length + ' ouvertes';
+  // Project picker for new tasks: every project that has tasks, plus Inbox.
+  const paths = [...new Set(list.map(t => t.project_path))].sort((a, b) => projName(a).localeCompare(projName(b)));
+  if (!paths.includes('')) paths.unshift('');
+  if (JSON.stringify(paths) !== JSON.stringify(todoProjects)) {
+    const keep = $('tproj').value;
+    todoProjects = paths;
+    $('tproj').innerHTML = paths.map(p => `<option value="${esc(p)}">${esc(projName(p))}</option>`).join('');
+    if (paths.includes(keep)) $('tproj').value = keep;
+  }
+  if (!list.length) { $('trows').innerHTML = '<div class="empty">Aucune tâche.</div>'; return; }
+  const groups = new Map();
+  for (const t of list) { const k = t.project_path; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
+  let html = '';
+  for (const [p, items] of [...groups].sort((a, b) => projName(a[0]).localeCompare(projName(b[0])))) {
+    html += `<div class="proj">${esc(projName(p))}</div>`;
+    for (const t of items) {
+      html += `<div class="task st-${esc(t.status)}"><div class="x ${t.priority ? 'prio' : ''}">${esc(t.text)}</div>`
+        + `<select data-id="${esc(t.id)}">${STATUSES.map(([v, l]) => `<option value="${v}" ${v === t.status ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`;
+    }
+  }
+  $('trows').innerHTML = html;
+}
+
+$('trows').addEventListener('change', async (e) => {
+  const s = e.target.closest('select[data-id]');
+  if (!s) return;
+  try { await api('/api/todo/status', { id: s.dataset.id, status: s.value }); todosSig = ''; refreshTodos(); }
+  catch (_) { toast('Changement non enregistré.'); }
+});
+$('tsave').addEventListener('click', async () => {
+  const text = $('ttext').value.trim();
+  if (!text) return;
+  $('tsave').disabled = true;
+  try { await api('/api/todo/add', { project_path: $('tproj').value, text }); $('ttext').value = ''; todosSig = ''; refreshTodos(); }
+  catch (_) { toast('Tâche non ajoutée.'); }
+  $('tsave').disabled = false;
+});
+$('ttext').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('tsave').click(); });
+$('gotodos').addEventListener('click', () => { location.hash = '#todos'; });
+$('goconvs').addEventListener('click', () => { location.hash = ''; });
+
+function showTodos(on) {
+  todosOn = on;
+  $('todos').classList.toggle('hidden', !on);
+  if (on) { $('list').classList.add('hidden'); todosSig = ''; refreshTodos(); }
+  else if (!current) $('list').classList.remove('hidden');
+}
+
+// ── Navigation and polling ──────────────────────────────────────────────────
+function route() {
+  const m = location.hash.match(/^#c\/([\w-]+)$/);
+  if (location.hash === '#todos') { if (current) closeConv(); showTodos(true); return; }
+  if (todosOn) showTodos(false);
+  if (m) { if (current !== m[1]) openConv(m[1]); }
+  else if (current) closeConv();
+}
+addEventListener('hashchange', route);
+
+let ticks = 0;
+setInterval(() => {
+  if (document.hidden) return;
+  ticks++;
+  if (current) { refreshConv(); refreshScreen(); }
+  else if (todosOn) { if (ticks % 3 === 0) refreshTodos(); }
+  else if (ticks % 2 === 0) refreshList();
+}, 1000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (current) refreshConv(); else refreshList();
+});
+
+refreshList();
+route();
+</script>
+</body>
+</html>

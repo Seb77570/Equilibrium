@@ -1,9 +1,13 @@
-import { useState, useEffect } from "react";
-import { ExternalLink, Github, Folder, Cloud, GripVertical, Settings, Save, X, Trash2, Plus, Globe, Link, Code2, Terminal, Sparkles, Clock, Pause } from "lucide-react";
+import { useState } from "react";
+import { ExternalLink, Github, FolderPlus, FilePlus, SquareTerminal, Cloud, GripVertical, Settings, Save, X, Trash2, Plus, Globe, Link, Code2, Clock, Pause, Pencil, Info, Play } from "lucide-react";
 import { invoke } from '@tauri-apps/api/core';
-import { useWorkspaceStore } from "@/app/store/workspaceStore";
+import { useWorkspaceStore } from '@/app/store/workspaceStore';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { ProjectAlias, PROJECTS_CHANGED, aliasKind, aliasTarget, baseName, openAlias } from '@/lib/aliases';
+import AliasIcon from './AliasIcon';
 import { useTimeStore, entryDurationMs, formatMinutes, useNow } from "@/app/store/timeStore";
 import { DateTimeFlipField } from './DateTimeFlip';
+import { flashClick } from '@/lib/clickFlash';
 
 interface ProjectCardProps {
   name: string;
@@ -13,10 +17,9 @@ interface ProjectCardProps {
   port?: number;
   path: string;
   dev_command?: string;
-  instructions?: string;
   install_path?: string;
   executable_path?: string;
-  claude_env?: string;
+  aliases?: ProjectAlias[];
   links?: {
     github?: string;
     vercel?: string;
@@ -29,51 +32,35 @@ interface ProjectCardProps {
   accentColor?: string;
 }
 
-export default function ProjectCard({ name, project_type, description, status = "local", port, path, dev_command, instructions, install_path, executable_path, claude_env, links, isDragging, dragHandleProps, onUpdate, accentColor = "#3b82f6" }: ProjectCardProps) {
-  const { addWorkspace } = useWorkspaceStore();
-  const [isPortActive, setIsPortActive] = useState(false);
+export default function ProjectCard({ name, project_type, description, port, path, dev_command, install_path, executable_path, aliases = [], links, isDragging, dragHandleProps, onUpdate, accentColor = "#3b82f6" }: ProjectCardProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [formData, setFormData] = useState({
+  // The form starts from the saved settings, and goes back to them when the
+  // user cancels — otherwise a cancelled edit lingered and was written by the
+  // next save (now also the description pencil's).
+  const savedForm = () => ({
     name,
     project_type: project_type || "",
     path: path || "",
     description: description || "",
-    instructions: instructions || "",
     port: port?.toString() || "",
     dev_command: dev_command || "",
     install_path: install_path || "",
     executable_path: executable_path || "",
-    claude_env: claude_env || "powershell",
+    aliases: aliases as ProjectAlias[],
     github: links?.github || "",
     vercel: links?.vercel || "",
     aws: links?.aws || "",
-    other_links: links?.other || []
+    other_links: (links?.other || []) as string[],
   });
+  const closeSettings = () => {
+    setFormData(savedForm());
+    setIsEditing(false);
+  };
+  const [formData, setFormData] = useState(savedForm);
 
   const [activeTab, setActiveTab] = useState<'info' | 'ai' | 'links'>('info');
 
-  // Human-readable label for the terminal environment (claude_env), shown as a
-  // badge on the card. Empty/unset falls back to the dropdown's "Default (CMD)".
-  const envLabel = claude_env === 'wsl' ? 'WSL' : claude_env === 'powershell' ? 'PowerShell' : 'Default';
-
-  useEffect(() => {
-    if (!port) return;
-
-    const checkStatus = async () => {
-      if (isDragging) return; // Skip polling if dragging to avoid re-renders
-      try {
-        const active = await invoke<boolean>('is_port_open', { port });
-        setIsPortActive(active);
-      } catch (err) {
-        console.error('Status check failed:', err);
-      }
-    };
-
-    checkStatus();
-    const interval = setInterval(checkStatus, 2000);
-    return () => clearInterval(interval);
-  }, [port, isDragging]);
 
   const resolvePath = (target: string) => {
     if (!target) return target;
@@ -85,11 +72,56 @@ export default function ProjectCard({ name, project_type, description, status = 
     return `${path}/${target}`.replace(/\//g, '\\');
   };
 
-  const handleShowInFolder = async (targetPath: string) => {
+  // Go to this project's workspace: switch to it when it is already open,
+  // otherwise open one on the project's dashboard tab (its conversations,
+  // new / resume) — the workspace's home page.
+  const handleWorkOn = () => {
+    const store = useWorkspaceStore.getState();
+    const existing = store.workspaces.find((w) => w.metadata?.projectPath === path);
+    if (existing) {
+      store.setActiveWorkspace(existing.id);
+      store.setActiveView('workspaces');
+      return;
+    }
+    const tabId = crypto.randomUUID();
+    const paneId = crypto.randomUUID();
+    store.addWorkspace({
+      id: crypto.randomUUID(),
+      name,
+      layout: { id: paneId, type: 'pane', tabIds: [tabId], activeTabId: tabId },
+      allTabs: { [tabId]: { id: tabId, type: 'ai-dashboard', title: 'Workspace', cwd: path } },
+      metadata: { projectPath: path, defaultPort: port },
+    });
+    store.setActiveView('workspaces');
+  };
+
+  const handleOpenAlias = async (alias: ProjectAlias) => {
     try {
-      await invoke('show_in_folder', { path: resolvePath(targetPath) });
+      await openAlias(alias, path);
     } catch (err) {
-      console.error('Failed to show in folder:', err);
+      console.error('Failed to open alias:', err);
+    }
+  };
+
+  // A command alias starts empty: the user types its name and command.
+  const addCommandAlias = () =>
+    setFormData((prev) => ({
+      ...prev,
+      aliases: [...prev.aliases, { id: crypto.randomUUID(), name: '', path: '', is_dir: false, command: '' }],
+    }));
+
+  // Pick a folder or a file and add it as an alias named after it; the name
+  // can then be changed freely without touching the original.
+  const addAlias = async (isDir: boolean) => {
+    try {
+      const picked = await openDialog({ directory: isDir, multiple: false, defaultPath: path || undefined });
+      if (typeof picked !== 'string' || !picked) return;
+      setFormData((prev) => ({
+        ...prev,
+        aliases: [...prev.aliases, { id: crypto.randomUUID(), name: baseName(picked), path: picked, is_dir: isDir }],
+      }));
+    } catch (err) {
+      console.error('Alias picker failed:', err);
     }
   };
 
@@ -102,14 +134,6 @@ export default function ProjectCard({ name, project_type, description, status = 
     }
   };
 
-  const handleOpenFolder = async () => {
-    try {
-      await invoke('open_in_explorer', { path });
-    } catch (err) {
-      console.error('Failed to open folder:', err);
-    }
-  };
-
   const handleOpenPath = async (targetPath: string) => {
     try {
       await invoke('open_path', { path: resolvePath(targetPath) });
@@ -118,132 +142,36 @@ export default function ProjectCard({ name, project_type, description, status = 
     }
   };
 
-  const handleRunDev = async () => {
-    console.log('[ProjectCard] handleRunDev:', { name, port, path });
-    if (!dev_command) {
-      alert('No dev command detected for this project. Please add one in equilibrium.json');
-      return;
-    }
-    
-    // Open a workspace with two tabs: first the dev-server terminal (active),
-    // then the project's AI Dashboard for its default environment — so the dev
-    // server and Claude are both ready in one shot.
-    //
-    // Dev terminal is ALWAYS PowerShell, regardless of the project's Claude
-    // env. Dev servers (Next, Vite, etc.) run fine in PowerShell on Windows
-    // and the port-forwarding / file-watcher quirks of WSL aren't worth
-    // inheriting for the dev shell. The Claude (ai-dashboard) tab below
-    // still honors claude_env so Claude runs under the right account.
-    const devShell = 'powershell.exe';
-    const agentEnv: 'powershell' | 'wsl' = claude_env === 'wsl' ? 'wsl' : 'powershell';
-    const agentShell = agentEnv === 'wsl' ? 'wsl' : 'powershell.exe';
-    const envLabelShort = agentEnv === 'wsl' ? 'WSL' : 'PS';
-
-    const workspaceId = crypto.randomUUID();
-    const devTabId = crypto.randomUUID();
-    const dashTabId = crypto.randomUUID();
-    const paneId = crypto.randomUUID();
-
-    addWorkspace({
-      id: workspaceId,
-      name: name,
-      layout: {
-        id: paneId,
-        type: 'pane',
-        tabIds: [devTabId, dashTabId],
-        activeTabId: devTabId,
-      },
-      allTabs: {
-        [devTabId]: {
-          id: devTabId,
-          type: 'terminal',
-          title: `localhost:${port || 'dev'}`,
-          shell: devShell,
-          cwd: path,
-          initialCommand: dev_command,
-        },
-        [dashTabId]: {
-          id: dashTabId,
-          type: 'ai-dashboard',
-          title: `Claude · ${envLabelShort}`,
-          cwd: path,
-          agentEnv,
-        },
-      },
-      // metadata.agentShell tracks the AGENT (Claude) shell, NOT the dev
-      // shell — handleOpenClaude looks it up by agent shell to reuse this
-      // workspace when the user later clicks "Open Claude" for the same env.
-      metadata: { projectPath: path, defaultPort: port, agentShell },
-    } as any);
-
-    // Navigate to workspaces view
-    useWorkspaceStore.getState().setActiveView('workspaces');
-  };
-
-  // Open Claude for this project. If a workspace already exists for the project
-  // (e.g. opened via localhost), switch to it instead of spawning a duplicate.
-  // Otherwise create one whose shell matches the project's AI Environment so
-  // Claude runs under the right account (WSL vs PowerShell).
-  // Open the project's AI Dashboard for the given environment: a tab listing
-  // all of that env's Claude conversations (resume / new / rename live there).
-  const handleOpenClaude = async (shell: 'powershell.exe' | 'wsl') => {
-    const store = useWorkspaceStore.getState();
-    const agentEnv: 'powershell' | 'wsl' = shell === 'wsl' ? 'wsl' : 'powershell';
-
-    // Reuse the project's workspace for this env if it's already open.
-    const existing = store.workspaces.find(
-      (w) => w.metadata?.projectPath === path && (w.metadata as any)?.agentShell === shell
-    );
-    if (existing) {
-      store.setActiveWorkspace(existing.id);
-      store.setActiveView('workspaces');
-      return;
-    }
-
-    const envLabelShort = shell === 'wsl' ? 'WSL' : 'PS';
-    const workspaceId = crypto.randomUUID();
-    const tabId = crypto.randomUUID();
-    const paneId = crypto.randomUUID();
-
-    addWorkspace({
-      id: workspaceId,
-      name: `${name} · ${envLabelShort}`,
-      layout: { id: paneId, type: 'pane', tabIds: [tabId], activeTabId: tabId },
-      allTabs: {
-        [tabId]: {
-          id: tabId,
-          type: 'ai-dashboard',
-          title: `Claude · ${envLabelShort}`,
-          cwd: path,        // the AI dashboard reads this project path
-          agentEnv,         // …in this environment
-        },
-      },
-      metadata: { projectPath: path, defaultPort: port, agentShell: shell },
-    } as any);
-
-    store.setActiveView('workspaces');
-  };
-
-  const handleSave = async () => {
+  // `overrides` lets a single field be saved on its own (the description
+  // pencil) with everything else as it stands.
+  const handleSave = async (overrides: Partial<typeof formData> = {}) => {
+    const data = { ...formData, ...overrides };
     try {
       const updatedConfig = {
-        name: formData.name,
-        path: formData.path || null,
-        description: formData.description,
-        type: formData.project_type || null,
+        name: data.name,
+        path: data.path || null,
+        description: data.description,
+        type: data.project_type || null,
         dev: {
-          port: formData.port ? parseInt(formData.port) : null,
-          command: formData.dev_command || null
+          port: data.port ? parseInt(data.port) : null,
+          command: data.dev_command || null
         },
-        instructions: formData.instructions || null,
-        install_path: formData.install_path || null,
-        executable_path: formData.executable_path || null,
-        claude_env: formData.claude_env || null,
+        install_path: data.install_path || null,
+        executable_path: data.executable_path || null,
+        // An emptied name falls back to the target's own name.
+        // Empty rows are dropped; an emptied name falls back to the command
+        // or to the target's own name.
+        aliases: data.aliases
+          .filter((a) => (aliasKind(a) === 'command' ? (a.command || '').trim() : a.path))
+          .map((a) => {
+            const command = aliasKind(a) === 'command' ? (a.command || '').trim() : null;
+            return { ...a, command, name: a.name.trim() || command || baseName(a.path) };
+          }),
         links: {
-          github: formData.github || null,
-          vercel: formData.vercel || null,
-          aws: formData.aws || null,
-          other: formData.other_links.length > 0 ? formData.other_links.filter(link => link) : null
+          github: data.github || null,
+          vercel: data.vercel || null,
+          aws: data.aws || null,
+          other: data.other_links.length > 0 ? data.other_links.filter(link => link) : null
         }
       };
       
@@ -259,11 +187,23 @@ export default function ProjectCard({ name, project_type, description, status = 
       });
       
       setIsEditing(false);
+      window.dispatchEvent(new Event(PROJECTS_CHANGED));
       if (onUpdate) onUpdate();
     } catch (err) {
       console.error('Failed to save config:', err);
       alert('Failed to save configuration: ' + err);
     }
+  };
+
+  // The description is edited in place with the pencil, not through the
+  // settings form.
+  const [editingDescription, setEditingDescription] = useState(false);
+  const [descriptionDraft, setDescriptionDraft] = useState('');
+  const saveDescription = async () => {
+    const value = descriptionDraft.trim();
+    setFormData((prev) => ({ ...prev, description: value }));
+    setEditingDescription(false);
+    await handleSave({ description: value });
   };
 
   const handleRemove = async () => {
@@ -317,19 +257,26 @@ export default function ProjectCard({ name, project_type, description, status = 
         <div className="flex-1">
           <div className="flex items-center gap-2 mb-1">
             {isEditing ? (
-              <input 
-                name="name"
-                value={formData.name}
-                onChange={handleInputChange}
-                className="bg-white/5 border border-white/10 rounded px-2 py-1 text-xl font-semibold text-white w-full focus:outline-none focus:border-brand-light/40"
-              />
+              <>
+                <input
+                  name="name"
+                  value={formData.name}
+                  onChange={handleInputChange}
+                  className="bg-white/5 border border-white/10 rounded px-2 py-1 text-xl font-semibold text-white w-full focus:outline-none focus:border-brand-light/40"
+                />
+                <InfoTip text={HELP.name} />
+              </>
             ) : (
             <h3 className="text-xl font-semibold transition-colors" style={{ color: accentColor }}>{name}</h3>
             )}
             
             <Tooltip text={isEditing ? "Close settings" : "Project Settings"}>
               <button
-                onClick={() => setIsEditing(!isEditing)}
+                onClick={() => {
+                  if (isEditing) return closeSettings();
+                  setFormData(savedForm());
+                  setIsEditing(true);
+                }}
                 className={`p-1 px-2 transition-colors rounded hover:bg-white/5 ${isEditing ? 'text-brand-light bg-brand-light/10' : 'text-white/20 hover:text-brand-light'}`}
               >
                 <Settings size={14} />
@@ -365,44 +312,70 @@ export default function ProjectCard({ name, project_type, description, status = 
             )}
           </div>
 
-          {isEditing ? (
-            <textarea 
-              name="description"
-              value={formData.description}
-              onChange={handleInputChange}
-              placeholder="Description"
-              className="bg-white/5 border border-white/10 rounded px-2 py-1 text-sm text-white/60 w-full h-16 focus:outline-none focus:border-brand-light/40 mt-2 resize-none"
-            />
-          ) : (
-            <p className="text-sm text-ink-dim mb-3 line-clamp-2">{description || "Local development project"}</p>
-          )}
-
-          {isEditing ? (
-            <div className="flex flex-col gap-2 mt-2">
-              <label className="text-[9px] uppercase tracking-widest text-white/30 font-bold ml-1">Instructions / Context</label>
-              <textarea 
-                name="instructions"
-                value={formData.instructions}
-                onChange={handleInputChange}
-                placeholder="AI Instructions or project context..."
-                className="bg-white/5 border border-white/10 rounded px-2 py-1 text-xs text-white/60 w-full h-16 focus:outline-none focus:border-brand-light/40 resize-none font-mono"
+          {/* Description: edited in place with the pencil (Ctrl+Enter saves,
+              Escape cancels), not through the settings form. */}
+          {editingDescription ? (
+            <div className="mt-1 mb-3">
+              <textarea
+                autoFocus
+                value={descriptionDraft}
+                onChange={(e) => setDescriptionDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setEditingDescription(false);
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    void saveDescription();
+                  }
+                }}
+                placeholder="Short summary of the project…"
+                className="bg-white/5 border border-white/10 rounded px-2 py-1 text-sm text-white/70 w-full h-16 focus:outline-none focus:border-brand-light/40 resize-y"
               />
+              <div className="flex justify-end gap-1.5 mt-1.5">
+                <button
+                  onClick={() => setEditingDescription(false)}
+                  className="px-2.5 py-1 rounded-md bg-white/5 text-white/60 hover:bg-white/10 text-[10px] font-bold uppercase tracking-wider transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => void saveDescription()}
+                  className="px-2.5 py-1 rounded-md bg-brand text-white hover:bg-brand-dark text-[10px] font-bold uppercase tracking-wider transition-colors"
+                >
+                  Save
+                </button>
+              </div>
             </div>
-          ) : instructions && (
-            <p className="text-[10px] text-brand-light/40 italic mt-1 line-clamp-1 border-l-2 border-brand-light/10 pl-2">
-              {instructions}
-            </p>
+          ) : (
+            <div className="flex items-start gap-1.5 mb-3">
+              <p className={`flex-1 min-w-0 text-sm line-clamp-2 ${description ? 'text-ink-dim' : 'text-white/25 italic'}`}>
+                {description || 'No description'}
+              </p>
+              <button
+                onClick={() => {
+                  setDescriptionDraft(description || '');
+                  setEditingDescription(true);
+                }}
+                title="Edit description"
+                className="p-0.5 mt-0.5 rounded text-white/25 hover:text-brand-light transition-colors shrink-0"
+              >
+                <Pencil size={12} />
+              </button>
+              <InfoTip text={HELP.description} />
+            </div>
           )}
 
           <div className="flex flex-wrap items-center gap-2 mt-3">
             {isEditing ? (
-              <input
-                name="project_type"
-                value={formData.project_type}
-                onChange={handleInputChange}
-                placeholder="Type (e.g. Tauri)"
-                className="bg-white/5 border border-white/10 rounded-full px-3 py-1 text-xs text-brand-light w-36 focus:outline-none focus:border-brand-light/40 transition-all"
-              />
+              <span className="flex items-center gap-1.5">
+                <input
+                  name="project_type"
+                  value={formData.project_type}
+                  onChange={handleInputChange}
+                  placeholder="Type (e.g. Tauri)"
+                  className="bg-white/5 border border-white/10 rounded-full px-3 py-1 text-xs text-brand-light w-36 focus:outline-none focus:border-brand-light/40 transition-all"
+                />
+                <InfoTip text={HELP.type} />
+              </span>
             ) : (
               <Tooltip text={`Project type${project_type === 'Unknown' ? ' — not auto-detected, set it in settings' : ''}`}>
                 <span className="text-xs font-medium px-2.5 py-1 rounded-md bg-surface-raised text-ink-dim border border-line">
@@ -411,93 +384,110 @@ export default function ProjectCard({ name, project_type, description, status = 
               </Tooltip>
             )}
 
-            {!isEditing && (
-              <Tooltip text={`AI environment: ${envLabel}`} className="shrink-0">
-                <span className="text-xs font-medium px-2.5 py-1 rounded-md bg-surface-raised text-ink-dim border border-line flex items-center gap-1.5">
-                  <Terminal size={11} className="text-ink-dim" />
-                  {envLabel}
-                </span>
-              </Tooltip>
-            )}
-
-            {isEditing ? (
+            {/* The project's port and dev command stay as settings: the
+                sidebar's address toggles fall back to them. Only the card's
+                own "localhost" launch button is gone. */}
+            {isEditing && (
               <div className="flex items-center gap-2 flex-1">
                 <span className="text-[10px] text-white/20 uppercase font-bold">Port:</span>
-                <input 
+                <input
                   name="port"
                   value={formData.port}
                   onChange={handleInputChange}
                   placeholder="Port"
                   className="bg-white/5 border border-white/10 rounded px-2 py-0.5 text-xs text-brand-light w-20 focus:outline-none focus:border-brand-light/40"
                 />
+                <InfoTip text={HELP.port} />
               </div>
-            ) : (
-              <Tooltip text={!port ? 'No port configured' : dev_command ? `Launch dev server: ${dev_command}` : 'No dev command'}>
-                <button
-                  onClick={handleRunDev}
-                  disabled={!port}
-                  className={`text-xs font-mono px-2 py-1 rounded-md border transition-all duration-200 hover:scale-105 active:scale-95 ${
-                    !port ? "opacity-30 cursor-not-allowed border-line text-ink-faint"
-                    : isPortActive
-                      ? "text-[#06210f] font-semibold shadow-lg"
-                      : "text-ink-dim bg-surface-raised border-line hover:border-white/25 hover:text-ink"
-                  }`}
-                  style={{
-                    backgroundColor: isPortActive ? '#22C55E' : undefined,
-                    borderColor: isPortActive ? '#22C55E' : undefined,
-                    boxShadow: isPortActive ? '0 0 15px -5px #22C55E' : undefined
-                  }}
-                >
-                  localhost:{port || "----"}
-                </button>
-              </Tooltip>
             )}
           </div>
         </div>
-        {!isEditing && <StatusBadge status={status} />}
+        {!isEditing && (
+          <Tooltip text="Open this project's workspace" className="shrink-0 ml-3">
+            <button
+              onClick={handleWorkOn}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-alive text-[#06210f] border border-alive text-[11px] font-bold uppercase tracking-wider shadow-lg shadow-alive/20 hover:brightness-110 active:scale-95 transition-all"
+            >
+              <Play size={12} className="fill-current" /> Work on it
+            </button>
+          </Tooltip>
+        )}
       </div>
 
       {isEditing ? (
         <div className="flex flex-col gap-3 mt-4 pt-4 border-t border-white/10">
-          <EditField label="Folder Path" name="path" value={formData.path} onChange={handleInputChange} placeholder="C:\\path\\to\\project" />
-          <EditField label="Dev Cmd" name="dev_command" value={formData.dev_command} onChange={handleInputChange} placeholder="e.g. npm run dev" />
-          <EditField label="Install" name="install_path" value={formData.install_path} onChange={handleInputChange} placeholder="Relative or absolute path" />
-          <EditField label="App Path" name="executable_path" value={formData.executable_path} onChange={handleInputChange} placeholder="Relative or absolute path" />
+          <EditField label="Folder Path" name="path" value={formData.path} onChange={handleInputChange} placeholder="C:\\path\\to\\project" help={HELP.path} />
+          <EditField label="Dev Cmd" name="dev_command" value={formData.dev_command} onChange={handleInputChange} placeholder="e.g. npm run dev" help={HELP.devCommand} />
+          <EditField label="App Path" name="executable_path" value={formData.executable_path} onChange={handleInputChange} placeholder="Relative or absolute path" help={HELP.appPath} />
 
-          <div className="flex flex-col gap-1">
-            <label className="text-[9px] uppercase tracking-widest text-white/30 font-bold ml-1">AI Environment</label>
-            <div className="flex gap-1.5">
-              {[
-                { value: 'powershell', label: 'PowerShell' },
-                { value: 'wsl', label: 'WSL' },
-                { value: '', label: 'Default' },
-              ].map((opt) => {
-                const selected = (formData.claude_env || '') === opt.value;
-                return (
-                  <button
-                    key={opt.value || 'default'}
-                    type="button"
-                    onClick={() => setFormData((prev) => ({ ...prev, claude_env: opt.value }))}
-                    className={`flex-1 h-[30px] rounded-md border text-[9px] font-bold uppercase tracking-wider transition-all ${
-                      selected
-                        ? 'bg-brand/20 border-brand-light/40 text-brand-light'
-                        : 'bg-white/5 border-white/10 text-white/40 hover:text-white hover:border-white/20'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+          {/* Aliases: named shortcuts to a folder, a file or a command. */}
+          <div className="flex flex-col gap-1.5">
+            <FieldLabel label="Aliases" help={HELP.aliases} />
+            {formData.aliases.map((a, index) => {
+              const kind = aliasKind(a);
+              const update = (patch: Partial<ProjectAlias>) => {
+                const next = [...formData.aliases];
+                next[index] = { ...a, ...patch };
+                setFormData((prev) => ({ ...prev, aliases: next }));
+              };
+              return (
+              <div key={a.id} className="flex items-center gap-2">
+                <AliasIcon alias={a} size={13} className="text-white/30 shrink-0" />
+                <input
+                  value={a.name}
+                  onChange={(e) => update({ name: e.target.value })}
+                  placeholder={kind === 'command' ? 'Name (e.g. Build)' : baseName(a.path)}
+                  className="w-36 shrink-0 bg-white/5 border border-white/10 rounded px-2 py-1 text-xs text-white/70 focus:outline-none focus:border-brand-light/40"
+                />
+                {kind === 'command' ? (
+                  <input
+                    value={a.command || ''}
+                    onChange={(e) => update({ command: e.target.value })}
+                    placeholder="Command (e.g. npm run build)"
+                    className="flex-1 min-w-0 bg-white/5 border border-white/10 rounded px-2 py-1 text-[11px] font-mono text-white/70 focus:outline-none focus:border-brand-light/40"
+                  />
+                ) : (
+                  <span title={a.path} className="flex-1 min-w-0 truncate text-[10px] font-mono text-white/30">{a.path}</span>
+                )}
+                <button
+                  onClick={() => setFormData((prev) => ({ ...prev, aliases: prev.aliases.filter((x) => x.id !== a.id) }))}
+                  title="Remove alias (the original stays on disk)"
+                  className="p-1 text-white/20 hover:text-red-400 transition-colors shrink-0"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+              );
+            })}
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                onClick={() => void addAlias(true)}
+                className="py-1.5 border border-dashed border-white/10 rounded text-[10px] text-white/30 hover:text-white/50 hover:border-white/20 transition-all flex items-center justify-center gap-2"
+              >
+                <FolderPlus size={12} /> Add folder
+              </button>
+              <button
+                onClick={() => void addAlias(false)}
+                className="py-1.5 border border-dashed border-white/10 rounded text-[10px] text-white/30 hover:text-white/50 hover:border-white/20 transition-all flex items-center justify-center gap-2"
+              >
+                <FilePlus size={12} /> Add file
+              </button>
+              <button
+                onClick={addCommandAlias}
+                className="py-1.5 border border-dashed border-white/10 rounded text-[10px] text-white/30 hover:text-white/50 hover:border-white/20 transition-all flex items-center justify-center gap-2"
+              >
+                <SquareTerminal size={12} /> Add command
+              </button>
             </div>
           </div>
-          
+
           <div className="grid grid-cols-3 gap-2 mt-1">
-            <EditField label="GitHub" name="github" value={formData.github} onChange={handleInputChange} placeholder="URL" />
-            <EditField label="Vercel" name="vercel" value={formData.vercel} onChange={handleInputChange} placeholder="URL" />
-            <EditField label="AWS" name="aws" value={formData.aws} onChange={handleInputChange} placeholder="URL" />
-            
+            <EditField label="GitHub" name="github" value={formData.github} onChange={handleInputChange} placeholder="URL" help={HELP.github} />
+            <EditField label="Vercel" name="vercel" value={formData.vercel} onChange={handleInputChange} placeholder="URL" help={HELP.vercel} />
+            <EditField label="AWS" name="aws" value={formData.aws} onChange={handleInputChange} placeholder="URL" help={HELP.aws} />
+
             <div className="col-span-3 space-y-2 mt-2">
-              <label className="text-[9px] uppercase tracking-widest text-white/30 font-bold ml-1">Other Links</label>
+              <FieldLabel label="Other Links" help={HELP.otherLinks} />
               {formData.other_links.map((link, index) => (
                 <div key={index} className="flex gap-2">
                   <input 
@@ -541,13 +531,13 @@ export default function ProjectCard({ name, project_type, description, status = 
             </Tooltip>
             <div className="flex gap-2">
             <button
-              onClick={() => setIsEditing(false)}
+              onClick={closeSettings}
               className="px-4 py-2 rounded-lg bg-white/5 text-white/60 hover:bg-white/10 transition-colors text-xs font-bold uppercase tracking-wider flex items-center gap-2"
             >
               <X size={14} /> Cancel
             </button>
             <button 
-              onClick={handleSave}
+              onClick={() => handleSave()}
               className="px-4 py-2 rounded-lg bg-brand text-white hover:bg-brand-dark transition-all shadow-lg shadow-brand/20 text-xs font-bold uppercase tracking-wider flex items-center gap-2"
             >
               <Save size={14} /> Save Config
@@ -557,46 +547,24 @@ export default function ProjectCard({ name, project_type, description, status = 
         </div>
       ) : (
         <div className="flex flex-col gap-[1.125rem] mt-auto pt-4 border-t border-line-soft">
-          {/* Group 1: Local Folder — folders on disk */}
+          {/* Group 1: Aliases — the user's own shortcuts to folders and files */}
           <div className="flex items-center gap-2">
-            <span className="text-[10px] uppercase tracking-wider text-ink-faint font-semibold w-24 shrink-0 whitespace-nowrap">Local Folder</span>
+            <span className="text-[10px] uppercase tracking-wider text-ink-faint font-semibold w-24 shrink-0 whitespace-nowrap">Aliases</span>
             <div className="flex flex-wrap items-center gap-1.5">
-              <ActionButton
-                icon={<Folder size={14} />}
-                label="Project Folder"
-                onClick={handleOpenFolder}
-                title="Open in Explorer"
-              />
-
-              <ActionButton
-                icon={<Folder size={14} />}
-                label="Install Folder"
-                onClick={() => install_path && handleShowInFolder(install_path)}
-                disabled={!install_path}
-                title={install_path ? "Show Installer in Folder" : "No install path configured"}
-              />
-            </div>
-          </div>
-
-          {/* Group 2: AI Edition — Claude in each shell */}
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] uppercase tracking-wider text-ink-faint font-semibold w-24 shrink-0 whitespace-nowrap">AI Edition</span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <ActionButton
-                icon={<Sparkles size={14} />}
-                label="Claude PS"
-                onClick={() => handleOpenClaude('powershell.exe')}
-                primary={claude_env === 'powershell'}
-                title="Open Claude in PowerShell"
-              />
-
-              <ActionButton
-                icon={<Sparkles size={14} />}
-                label="Claude WSL"
-                onClick={() => handleOpenClaude('wsl')}
-                primary={claude_env === 'wsl'}
-                title="Open Claude in WSL"
-              />
+              {aliases.length > 0 ? (
+                aliases.map((a) => (
+                  <ActionButton
+                    key={a.id}
+                    icon={<AliasIcon alias={a} size={14} />}
+                    label={a.name}
+                    keepCase
+                    onClick={() => handleOpenAlias(a)}
+                    title={aliasTarget(a)}
+                  />
+                ))
+              ) : (
+                <span className="text-[10px] text-ink-faint italic">None yet — add one in the project settings</span>
+              )}
             </div>
           </div>
 
@@ -697,10 +665,52 @@ export default function ProjectCard({ name, project_type, description, status = 
   );
 }
 
-function EditField({ label, name, value, onChange, placeholder }: { label: string, name: string, value: string, onChange: (e: any) => void, placeholder?: string }) {
+// What each project setting is for, shown in the "i" bubble beside it.
+const HELP = {
+  name: "Name shown on the dashboard and in the sidebar. The folder on disk keeps its own name.",
+  description: "Short summary shown under the project name. Click the pencil to edit it.",
+  type: "Kind of project (Tauri, Next.js…). Detected automatically; shown as a badge on the card.",
+  port: "Default port of the dev server. Used to create the project's first address in the sidebar.",
+  path: "The project folder on disk. Changing it points the project to another folder; nothing is moved.",
+  devCommand: "Command that starts the dev server (e.g. npm run dev). The sidebar's address toggles use it when an address has no command of its own.",
+  appPath: "Program opened by Launch Program — relative to the project folder or absolute.",
+  aliases: "Named shortcuts: a folder (opens in Explorer), a file (opens with its default program) or a command (runs in a terminal at the project's root). Renaming an alias never renames the original. Also shown as buttons in the project's row in the sidebar.",
+  github: "Repository URL, opened by the GitHub and Repo buttons.",
+  vercel: "Deployment URL, opened by the Vercel button.",
+  aws: "Console URL, opened by the AWS button.",
+  otherLinks: "Extra links, shown on the card as Link 1, Link 2…",
+};
+
+// Small "i" with an explanatory bubble on hover. Named group (`group/info`)
+// so it never collides with the card's own `group` hover; the bubble wraps,
+// unlike Tooltip, because explanations run to a sentence or two.
+function InfoTip({ text }: { text: string }) {
+  return (
+    <span className="relative group/info inline-flex shrink-0 align-middle">
+      <Info size={11} className="text-white/25 group-hover/info:text-brand-light transition-colors cursor-help" />
+      <span
+        role="tooltip"
+        className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 w-56 -translate-x-1/2 translate-y-1 rounded-md border border-white/10 bg-[#0A0C10] px-2.5 py-2 text-[11px] font-normal normal-case leading-snug tracking-normal text-white/80 opacity-0 shadow-xl transition-all duration-150 group-hover/info:translate-y-0 group-hover/info:opacity-100"
+      >
+        {text}
+      </span>
+    </span>
+  );
+}
+
+function FieldLabel({ label, help }: { label: string; help?: string }) {
+  return (
+    <label className="flex items-center gap-1 text-[9px] uppercase tracking-widest text-white/30 font-bold ml-1">
+      {label}
+      {help && <InfoTip text={help} />}
+    </label>
+  );
+}
+
+function EditField({ label, name, value, onChange, placeholder, help }: { label: string, name: string, value: string, onChange: (e: any) => void, placeholder?: string, help?: string }) {
   return (
     <div className="flex flex-col gap-1">
-      <label className="text-[9px] uppercase tracking-widest text-white/30 font-bold ml-1">{label}</label>
+      <FieldLabel label={label} help={help} />
       <input 
         name={name}
         value={value}
@@ -709,22 +719,6 @@ function EditField({ label, name, value, onChange, placeholder }: { label: strin
         className="bg-white/5 border border-white/10 rounded-md px-3 py-1.5 text-xs text-white/70 w-full focus:outline-none focus:border-brand-light/40 transition-all font-mono"
       />
     </div>
-  );
-}
-
-function StatusBadge({ status }: { status: string }) {
-  const colors: Record<string, string> = {
-    online: "bg-emerald-500/20 text-emerald-400 border-emerald-500/20",
-    local: "bg-brand-light/20 text-brand-light border-brand-light/20",
-    deployed: "bg-purple-500/20 text-purple-400 border-purple-500/20",
-  };
-  
-  const badgeClass = colors[status] || "bg-white/5 text-white/40 border-white/5";
-
-  return (
-    <span className={`text-[10px] uppercase tracking-wider font-bold px-2 py-1 rounded border ${badgeClass}`}>
-      {status}
-    </span>
   );
 }
 
@@ -746,11 +740,12 @@ function Tooltip({ text, children, className = "" }: { text?: string; children: 
   );
 }
 
-function ActionButton({ icon, label, onClick, title, primary = false, disabled = false }: { icon: React.ReactNode, label?: string, onClick?: () => void, title?: string, primary?: boolean, disabled?: boolean }) {
+// `keepCase`: show the label as typed (alias names) instead of small caps.
+function ActionButton({ icon, label, onClick, title, primary = false, disabled = false, keepCase = false }: { icon: React.ReactNode, label?: string, onClick?: () => void, title?: string, primary?: boolean, disabled?: boolean, keepCase?: boolean }) {
   return (
     <Tooltip text={title} className="shrink-0">
       <button
-        onClick={disabled ? undefined : onClick}
+        onClick={disabled ? undefined : (e) => { flashClick(e.currentTarget); onClick?.(); }}
         aria-label={title || label}
         disabled={disabled}
         className={`
@@ -761,7 +756,9 @@ function ActionButton({ icon, label, onClick, title, primary = false, disabled =
           : !disabled ? "bg-surface-raised text-ink-dim border-line hover:bg-surface-hi hover:text-ink hover:border-white/20" : ""}
       `}>
         {icon}
-        {label && <span className="uppercase tracking-wider text-[9px] font-bold">{label}</span>}
+        {label && (
+          <span className={keepCase ? 'text-[11px] font-medium' : 'uppercase tracking-wider text-[9px] font-bold'}>{label}</span>
+        )}
       </button>
     </Tooltip>
   );

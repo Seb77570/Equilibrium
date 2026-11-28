@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getOrCreateTerminalEntry } from '@/lib/terminalRegistry';
+import ComposeBar from './ComposeBar';
 import { useWorkspaceStore } from '@/app/store/workspaceStore';
 import '@xterm/xterm/css/xterm.css';
 
@@ -19,14 +20,54 @@ interface TerminalTabProps {
 // React StrictMode mount/unmount/mount and tab-switch remounts.
 const initialCommandsSent = new Set<string>();
 
+// Per-terminal text size (Ctrl + / - / 0 and Ctrl + wheel).
+const DEFAULT_FONT_SIZE = 13;
+const MIN_FONT_SIZE = 8;
+const MAX_FONT_SIZE = 32;
+
+type Entry = ReturnType<typeof getOrCreateTerminalEntry>;
+
+// The zoom saved on this tab, if any (persisted with its workspace).
+function savedFontSize(tabId: string): number | undefined {
+  for (const w of useWorkspaceStore.getState().workspaces) {
+    const t = w.allTabs[tabId];
+    if (t) return t.fontSize;
+  }
+  return undefined;
+}
+
+// Change ONE terminal's text size. A new size changes how many rows and
+// columns fit, so ConPTY must be told at once or it keeps drawing for the old
+// grid. Persisted on the tab so the zoom survives a restart.
+function setTerminalFontSize(id: string, entry: Entry, next: number) {
+  const size = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(next)));
+  if (entry.term.options.fontSize === size) return;
+  entry.term.options.fontSize = size;
+  try {
+    entry.fitAddon.fit();
+    entry.term.refresh(0, Math.max(0, entry.term.rows - 1));
+    const r = entry.term.rows, c = entry.term.cols;
+    if (r !== entry.lastSentRows || c !== entry.lastSentCols) {
+      entry.lastSentRows = r;
+      entry.lastSentCols = c;
+      invoke('resize_terminal', { id, rows: r, cols: c }).catch(() => {});
+    }
+  } catch (_) {}
+  useWorkspaceStore.getState().setTabFontSize(id, size);
+}
+
 export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessionId }: TerminalTabProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
 
-    const entry = getOrCreateTerminalEntry(id, shell);
+    const entry = getOrCreateTerminalEntry(id);
     const container = containerRef.current;
+    // Restore this terminal's saved zoom BEFORE the first fit, so the very
+    // first size ConPTY receives is already the zoomed grid.
+    const zoom = savedFontSize(id);
+    if (zoom && entry.term.options.fontSize !== zoom) entry.term.options.fontSize = zoom;
 
     // Move (or place) the persistent xterm wrapper into our React container.
     // appendChild on an already-attached node moves it; xterm's canvas and
@@ -39,8 +80,13 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
     // 2. stale glyphs — rows xterm believes are current but whose pixels
     //    were never recomposited (selecting text used to "reveal" the real
     //    characters by forcing exactly this kind of repaint).
+    // 3. the canvas renderer's glyph cache going blank (after sleep, or when
+    //    WebView2 reclaims GPU memory): only glyphs drawn afterwards — rare
+    //    ones like "ê", "ô" — still show, plain letters vanish. Clearing the
+    //    cache makes xterm redraw every glyph from the font.
     const repaintNow = () => {
       try {
+        entry.term.clearTextureAtlas();
         entry.fitAddon.fit();
         entry.term.refresh(0, Math.max(0, entry.term.rows - 1));
       } catch (_) {}
@@ -101,6 +147,21 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
       entry.term.attachCustomKeyEventHandler((event) => {
         if (event.type !== 'keydown') return true;
         const ctrl = event.ctrlKey || event.metaKey;
+        // Ctrl + = / + / - / 0 → this terminal's text size (0 resets). Keys
+        // AND codes: on AZERTY, Ctrl+0 arrives as key 'à' / code 'Digit0'.
+        if (ctrl && !event.altKey) {
+          const k = event.key, code = event.code;
+          const cur = entry.term.options.fontSize ?? DEFAULT_FONT_SIZE;
+          let next: number | null = null;
+          if (k === '+' || k === '=' || code === 'NumpadAdd') next = cur + 1;
+          else if (k === '-' || code === 'NumpadSubtract') next = cur - 1;
+          else if (k === '0' || code === 'Digit0' || code === 'Numpad0') next = DEFAULT_FONT_SIZE;
+          if (next !== null) {
+            event.preventDefault();
+            setTerminalFontSize(id, entry, next);
+            return false;
+          }
+        }
         if (ctrl && event.altKey && (event.key === ' ' || event.code === 'Space')) {
           event.preventDefault();
           return false;
@@ -138,39 +199,19 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
           // native `paste` event on xterm's hidden textarea, and xterm's own
           // paste handler writes the clipboard a second time → double paste.
           event.preventDefault();
-          // Two-stage paste:
-          //   1. Try clipboard.read() — returns ALL types including image/*.
-          //      Win+Shift+S, Snipping Tool, etc. put binary image data on the
-          //      clipboard (no file path), so plain readText returns nothing.
-          //      We dump the bytes to %TEMP%\equilibrium-clipboard\… and paste
-          //      the file path so Claude Code (or any image-aware CLI) can
-          //      pick it up as a vision input.
-          //   2. Fallback to readText for normal text paste.
+          // Read through Rust (read_clipboard_paste), not navigator.clipboard:
+          // the webview's API made WebView2 ask "allow clipboard access?" on
+          // the first paste of every launch.
+          //   - an image (Win+Shift+S, Snipping Tool…) has no file path, so it
+          //     is saved to %TEMP%\equilibrium-clipboard\… and its path is
+          //     pasted, which Claude Code (or any image-aware CLI) picks up as
+          //     a vision input;
+          //   - otherwise the text is pasted.
           (async () => {
             try {
-              if (navigator.clipboard.read) {
-                const items = await navigator.clipboard.read();
-                for (const item of items) {
-                  const imgType = item.types.find((t) => t.startsWith('image/'));
-                  if (imgType) {
-                    const blob = await item.getType(imgType);
-                    const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
-                    const ext = imgType.split('/')[1] ?? 'png';
-                    const path = await invoke<string>('save_clipboard_image', { bytes, ext });
-                    if (path) {
-                      await invoke('write_to_terminal', { id, data: path });
-                    }
-                    return;
-                  }
-                }
-              }
-            } catch (err) {
-              // Permission errors, no image, etc. — fall through to text path.
-              console.warn('clipboard.read() unavailable or failed; trying text:', err);
-            }
-            try {
-              const text = await navigator.clipboard.readText();
-              if (text) await invoke('write_to_terminal', { id, data: text });
+              const paste = await invoke<{ kind: 'image'; path: string } | { kind: 'text'; text: string } | { kind: 'empty' }>('read_clipboard_paste');
+              const data = paste.kind === 'image' ? paste.path : paste.kind === 'text' ? paste.text : '';
+              if (data) await invoke('write_to_terminal', { id, data });
             } catch (err) {
               console.error('Paste failed:', err);
             }
@@ -209,6 +250,16 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
     // normal case output arrives live and we never replay (no duplication).
     let receivedOutput = false;
     let replayed = false;
+    // Absolute position in the raw PTY stream where the next chunk must start.
+    // Rust stamps every event with its own offset, so a mismatch proves
+    // WebView2 dropped events — the usual cause of half-rewritten lines while
+    // Claude streams. The hole is re-fetched from Rust's raw log and written
+    // BEFORE the new chunk, so xterm never loses the escape sequence that
+    // clears a line.
+    let expectedOffset = 0;
+    // Recovery is async; without a chain a later event could reach xterm
+    // ahead of the repaired bytes and reorder the stream we just fixed.
+    let writeChain: Promise<void> = Promise.resolve();
     let replayTimer: ReturnType<typeof setInterval> | undefined;
 
     // Anti-stale-glyph repaint during output. WebView2 sometimes skips
@@ -293,6 +344,13 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
         useWorkspaceStore.getState().setAgentStatus(agentSessionId, 'working');
         // New activity supersedes any pending "finished" notification.
         useWorkspaceStore.getState().setAgentUnread(agentSessionId, false);
+      } else if (useWorkspaceStore.getState().agentStatus[agentSessionId] !== 'working') {
+        // This listener outlives the mount that created it (it stays with
+        // the entry), so switching tabs mid-work runs that mount's cleanup,
+        // which marks the session idle while `agentWorking` here stays true.
+        // Without this the ring stayed off until Claude finished. The
+        // spinner is still ticking, so put the status back.
+        useWorkspaceStore.getState().setAgentStatus(agentSessionId, 'working');
       }
       if (agentIdleTimer) clearTimeout(agentIdleTimer);
       agentIdleTimer = setTimeout(() => {
@@ -391,6 +449,18 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
     // Clicking anywhere in the terminal clears the unread notification dot.
     container.addEventListener('mousedown', markRead);
 
+    // Ctrl + wheel → this terminal's text size only. Capture phase so xterm
+    // never scrolls on it, and preventDefault so the webview doesn't zoom the
+    // whole app instead.
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = entry.term.options.fontSize ?? DEFAULT_FONT_SIZE;
+      setTerminalFontSize(id, entry, cur + (e.deltaY < 0 ? 1 : -1));
+    };
+    container.addEventListener('wheel', onWheel, { passive: false, capture: true });
+
     // PTY listener + spawn + onData run exactly once per terminal id.
     // After the first mount, the listener stays registered so output emitted
     // while the tab is hidden is still written into xterm and visible when
@@ -418,14 +488,35 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
         // 2) Attach the pty-output listener BEFORE spawn so we don't miss
         //    the very first prompt bytes the reader thread emits.
         log(`step 2/4 — calling listen('pty-output:${id.slice(0, 8)}…')...`);
-        const unlistenFn = await listen<{ id: string; data: string }>(
+        const unlistenFn = await listen<{ id: string; data: string; offset: number; next: number }>(
           `pty-output:${id}`,
           (event) => {
-            if (event.payload.data) {
+            const p = event.payload;
+            if (p.data) {
               receivedOutput = true;
-              checkAgentMarker(event.payload.data);
+              checkAgentMarker(p.data);
             }
-            entry.term.write(event.payload.data);
+            writeChain = writeChain.then(async () => {
+              if (p.offset > expectedOffset) {
+                // Dropped events. Ask Rust for exactly the missing range —
+                // bounded at p.offset so it can't hand back bytes we are
+                // about to write ourselves.
+                try {
+                  const gap = await invoke<{ data: string; from: number; next: number }>(
+                    'get_terminal_range',
+                    { id, from: expectedOffset, to: p.offset }
+                  );
+                  if (gap?.data) {
+                    log(`recovered ${gap.data.length} chars of dropped output`, 'warn');
+                    entry.term.write(gap.data);
+                  }
+                } catch (e) {
+                  log(`gap recovery failed: ${e}`, 'warn');
+                }
+              }
+              entry.term.write(p.data);
+              expectedOffset = p.next;
+            });
             scheduleRepaint();
             if (initialCommand && !initialCommandsSent.has(id)) {
               if (quietTimer) clearTimeout(quietTimer);
@@ -526,12 +617,20 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
             initialCommandsSent.add(id);
             if (quietTimer) { clearTimeout(quietTimer); quietTimer = undefined; }
             try {
-              const buffered = await invoke<string>('get_terminal_buffer', { id });
-              if (buffered && !cancelled) {
+              // Range, not plain buffer: it reports where the log ends, and
+              // expectedOffset MUST land there or the next live event looks
+              // like a gap and we would replay this history a second time.
+              const hist = await invoke<{ data: string; from: number; next: number }>(
+                'get_terminal_range', { id, from: 0, to: Number.MAX_SAFE_INTEGER }
+              );
+              if (hist?.data && !cancelled) {
                 receivedOutput = true;
-                entry.term.write(buffered);
+                writeChain = writeChain.then(() => {
+                  entry.term.write(hist.data);
+                  expectedOffset = hist.next;
+                });
                 scheduleRepaint();
-                log(`reconnect — replayed ${buffered.length} chars of history`);
+                log(`reconnect — replayed ${hist.data.length} chars of history`);
               }
             } catch (e) {
               log(`reconnect history replay failed: ${e}`, 'warn');
@@ -561,11 +660,16 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
                 return;
               }
               try {
-                const buffered = await invoke<string>('get_terminal_buffer', { id });
-                if (!cancelled && !receivedOutput && !replayed && buffered) {
+                const hist = await invoke<{ data: string; from: number; next: number }>(
+                  'get_terminal_range', { id, from: 0, to: Number.MAX_SAFE_INTEGER }
+                );
+                if (!cancelled && !receivedOutput && !replayed && hist?.data) {
                   replayed = true;
                   receivedOutput = true;
-                  entry.term.write(buffered);
+                  writeChain = writeChain.then(() => {
+                    entry.term.write(hist.data);
+                    expectedOffset = hist.next;
+                  });
                   scheduleRepaint();
                   jiggleResize('lost-prompt replay');
                   log('recovered dropped initial output via buffer replay', 'warn');
@@ -599,9 +703,14 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
       if (resizeTimer) clearTimeout(resizeTimer);
       if (replayTimer) clearInterval(replayTimer);
       if (agentIdleTimer) clearTimeout(agentIdleTimer);
+      // A tab closed mid-work would otherwise stay "working" forever — a stuck
+      // ring, and a PC kept out of sleep (KeepAwake). If it was only moved,
+      // the remounted tab picks the spinner up again within a few frames.
+      if (agentWorking && agentSessionId) useWorkspaceStore.getState().setAgentStatus(agentSessionId, 'idle');
       window.removeEventListener('focus', repaintNow);
       document.removeEventListener('visibilitychange', onVisible);
       container.removeEventListener('mousedown', markRead);
+      container.removeEventListener('wheel', onWheel, { capture: true });
       resizeObserver.disconnect();
       // Detach the wrapper from this container — it stays alive in the
       // registry, ready to be re-attached on the next mount.
@@ -616,8 +725,14 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
   }, [id, shell, cwd, initialCommand, agentSessionId]);
 
   return (
-    <div className="relative w-full h-full bg-[#0f1016]">
-      <div ref={containerRef} className="absolute inset-1 overflow-hidden" />
+    <div className="relative w-full h-full bg-[#0f1016] flex flex-col">
+      <div className="relative flex-1 min-h-0">
+        <div ref={containerRef} className="absolute inset-1 overflow-hidden" />
+        {/* Claude tabs get a real text box to write in (see ComposeBar). It
+            floats over the bottom of the terminal, where Claude's own input
+            line is, and stays see-through while empty. */}
+        {agentSessionId && <ComposeBar tabId={id} />}
+      </div>
     </div>
   );
 }

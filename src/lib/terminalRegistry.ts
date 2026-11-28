@@ -1,4 +1,6 @@
-import { Terminal, IDisposable } from '@xterm/xterm';
+import { Terminal, IDisposable, IUnicodeVersionProvider } from '@xterm/xterm';
+import { windowsUnicodeProvider } from './windowsUnicode';
+import { terminalLinkHandler, urlLinkProvider } from './terminalLinks';
 // Type-only import: the fit addon's bundle is a UMD wrapper that touches
 // `self` at module scope, which crashes Next's static prerender. It is
 // required lazily below instead — getOrCreateTerminalEntry only ever runs in
@@ -41,7 +43,7 @@ export interface TerminalEntry {
   spawnInitiated: boolean;
   setupComplete: boolean;
   // Last (rows, cols) we sent to the PTY. Used to dedupe ResizeObserver
-  // bursts so we don't flood a freshly-spawned WSL → bash → claude chain
+  // bursts so we don't flood a freshly-spawned shell → claude chain
   // with SIGWINCH while it's still installing handlers.
   lastSentRows: number;
   lastSentCols: number;
@@ -49,7 +51,12 @@ export interface TerminalEntry {
 
 const registry = new Map<string, TerminalEntry>();
 
-export function getOrCreateTerminalEntry(id: string, shell?: string): TerminalEntry {
+/** The entry for a tab if its terminal exists, without creating one. */
+export function peekTerminalEntry(id: string): TerminalEntry | undefined {
+  return registry.get(id);
+}
+
+export function getOrCreateTerminalEntry(id: string): TerminalEntry {
   const existing = registry.get(id);
   if (existing) return existing;
 
@@ -58,18 +65,20 @@ export function getOrCreateTerminalEntry(id: string, shell?: string): TerminalEn
   wrapper.style.height = '100%';
   wrapper.style.position = 'relative';
 
-  // WSL terminals get a very soft blue-tinted background so they're easy to
-  // tell apart from PowerShell at a glance (both stay dark). PowerShell keeps
-  // the default near-black.
-  const isWsl = shell === 'wsl';
   const term = new Terminal({
     cursorBlink: true,
     fontFamily: '"Cascadia Code", "Fira Code", Consolas, monospace',
     fontSize: 13,
     lineHeight: 1.4,
     scrollback: 5000,
+    // Required by the Unicode 11 width table below: `term.unicode` is gated
+    // behind xterm's proposed-API check, and without this flag loading the
+    // addon throws at runtime (tsc cannot see it — it is a runtime guard).
+    allowProposedApi: true,
+    // Ctrl + click on a link opens it in the browser (see terminalLinks.ts).
+    linkHandler: terminalLinkHandler(() => registry.get(id)?.term),
     theme: {
-      background: isWsl ? '#0f1320' : '#0f1016',
+      background: '#0f1016',
       foreground: '#d4d4d4',
       cursor: '#a78bfa',
       black: '#1e1e1e',
@@ -79,6 +88,74 @@ export function getOrCreateTerminalEntry(id: string, shell?: string): TerminalEn
   const { FitAddon } = require('@xterm/addon-fit') as typeof import('@xterm/addon-fit');
   const fitAddon: FitAddon = new FitAddon();
   term.loadAddon(fitAddon);
+  term.registerLinkProvider(urlLinkProvider(term));
+
+  // Character widths must match Windows ConPTY's, or the screen corrupts.
+  // xterm defaults to Unicode 6, where modern emoji (🟢 🔒 💰 …) are ONE cell;
+  // ConPTY counts them as TWO. Each one then shifts xterm's grid a cell away
+  // from ConPTY's model, and ConPTY's diff renderer — which skips cells it
+  // believes already correct with cursor-forward (ESC[nC) — lands on stale
+  // leftovers: "le back-office" rendered "lelback-office". Proven by replaying
+  // a raw capture through headless xterm: 5/5 corrupted fragments without
+  // this, 0/5 with it, and 0 width mismatches vs Windows across all 53
+  // non-ASCII characters in that capture. Required lazily only for
+  // consistency with the fit addon: unlike that one, this bundle's UMD
+  // wrapper passes `this`, not `self`, so it is prerender-safe either way.
+  const { Unicode11Addon } = require('@xterm/addon-unicode11') as typeof import('@xterm/addon-unicode11');
+  term.loadAddon(new Unicode11Addon());
+  // Unicode 11 still misses newer emoji and emoji clusters (⚠️, 👍🏽, 👨‍💻),
+  // which brought the same shifted-text corruption back. On top of it go
+  // the widths Windows' console really uses (windowsUnicode.ts, measured).
+  // The addon's provider is captured by activating it against a stand-in,
+  // so its width table is reused rather than copied.
+  let v11: IUnicodeVersionProvider | undefined;
+  new Unicode11Addon().activate({
+    unicode: { register: (p: IUnicodeVersionProvider) => { v11 = p; } },
+  } as unknown as Terminal);
+  if (v11) {
+    term.unicode.register(windowsUnicodeProvider(v11));
+    term.unicode.activeVersion = 'windows';
+  } else {
+    term.unicode.activeVersion = '11';
+  }
+
+  // Programs can copy through the terminal with an OSC 52 escape sequence —
+  // Claude Code does it for its own mouse selection (the "N characters
+  // copied" message). xterm ignores OSC 52 unless this addon is loaded, so the
+  // text never reached the clipboard and Ctrl+V pasted the old content.
+  // Write-only on purpose: a read request gets an empty answer, so no program
+  // can read the user's clipboard through the terminal. Required lazily: the
+  // bundle's UMD wrapper references `self`, which doesn't exist during the
+  // static-export prerender.
+  const { ClipboardAddon } = require('@xterm/addon-clipboard') as typeof import('@xterm/addon-clipboard');
+  // The shipped constructor is (base64, provider) — the provider is the SECOND
+  // argument, whatever the 0.1.0 typings claim. Passed first, it was taken as the base64 decoder, decoding threw,
+  // and the addon's default provider wrote an EMPTY string — every copy wiped
+  // the clipboard. Our own decoder also skips the addon's strict round-trip
+  // check, which rejects (→ empties) any payload not in canonical form.
+  type Mod = typeof import('@xterm/addon-clipboard');
+  const Addon = ClipboardAddon as unknown as new (
+    base64: import('@xterm/addon-clipboard').IBase64,
+    provider: { readText: () => string; writeText: (selection: string, text: string) => void | Promise<void> }
+  ) => InstanceType<Mod['ClipboardAddon']>;
+  term.loadAddon(
+    new Addon(
+      {
+        encodeText: () => '',
+        decodeText: (data: string) => {
+          const bin = atob(data.replace(/\s+/g, ''));
+          return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+        },
+      },
+      {
+        readText: () => '',
+        writeText: (_selection, text) =>
+          text
+            ? navigator.clipboard.writeText(text).catch((err) => console.error('OSC 52 copy failed:', err))
+            : undefined,
+      }
+    )
+  );
 
   const entry: TerminalEntry = {
     term,

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { invoke } from '@tauri-apps/api/core';
 import { disposeTerminalEntry } from '@/lib/terminalRegistry';
+import { zoneOrdered } from '@/lib/tabZones';
 
 // When persisting a tab for the next launch, a Claude terminal must come back
 // RESUMING its conversation, not trying to claim a fresh session id. A "new
@@ -25,15 +26,27 @@ const killTerminalIfNeeded = (tab: TabConfig | undefined) => {
   }
 };
 
+// Sidebar width limits. Below the minimum the workspace pills stop being
+// readable; above the maximum the sidebar starts eating the terminal.
+export const SIDEBAR_DEFAULT_WIDTH = 256; // the old fixed w-64
+export const SIDEBAR_MIN_WIDTH = 180;
+export const SIDEBAR_MAX_WIDTH = 480;
+
 export type TabType = 'terminal' | 'browser' | 'ai-dashboard';
 
 export type TabColor = 'default' | 'green' | 'red' | 'pink' | 'blue' | 'orange' | 'purple' | 'cyan';
+
+// The workspace view's docked side panels.
+export type PanelKind = 'files' | 'todo' | 'notes';
 
 export interface TabConfig {
   id: string;
   type: 'terminal' | 'browser' | 'ai-dashboard';
   title: string;
   color?: TabColor;
+  // Per-terminal text size (Ctrl + / - / 0, Ctrl + wheel). Persisted with the
+  // tab, so a zoomed terminal comes back zoomed after a restart.
+  fontSize?: number;
   // Terminal specific
   shell?: string;
   cwd?: string;
@@ -42,7 +55,6 @@ export interface TabConfig {
   // launched (via --session-id), so we can map the tab to its transcript
   // (~/.claude/projects/.../<agentSessionId>.jsonl) and track its status.
   agentSessionId?: string;
-  agentEnv?: 'powershell' | 'wsl';
   // Browser specific
   url?: string;
 }
@@ -83,6 +95,7 @@ interface WorkspaceState {
   removeTab: (workspaceId: string, tabId: string) => void;
   renameTab: (workspaceId: string, tabId: string, newTitle: string) => void;
   setTabColor: (workspaceId: string, tabId: string, color: TabColor) => void;
+  setTabFontSize: (tabId: string, size: number) => void;
   setActiveTab: (workspaceId: string, tabId: string, paneId: string) => void;
   
   setFocusedPane: (workspaceId: string, paneId: string) => void;
@@ -93,6 +106,9 @@ interface WorkspaceState {
   // Split management
   splitPane: (workspaceId: string, paneId: string, tabId: string, direction: LayoutDirection, side: 'before' | 'after') => void;
   moveTab: (workspaceId: string, tabId: string, targetPaneId: string, position?: number) => void;
+  // Reorder inside a pane: put `tabId` just before/after `targetTabId`. The
+  // tab strip only offers this between tabs of the same zone.
+  reorderTab: (workspaceId: string, paneId: string, tabId: string, targetTabId: string, side: 'before' | 'after') => void;
   updateLayout: (workspaceId: string, layout: LayoutNode) => void;
   toggleFullscreenPane: (workspaceId: string, paneId: string) => void;
   // Remove a tab from this window's layout WITHOUT killing its PTY — the
@@ -104,9 +120,35 @@ interface WorkspaceState {
   activeView: string;
   setActiveView: (view: string) => void;
 
+  // Docked side panels open in the workspace view. Several at once is fine:
+  // they stack in one column under the toggle buttons. Kept here rather than
+  // inside WorkspaceView because the sidebar opens one (a workspace's note
+  // button) and the tab strip drops its button reserve while any is open.
+  // Deliberately NOT persisted: reopening the app should restore the
+  // workspaces, not transient panels.
+  openPanels: PanelKind[];
+  togglePanel: (panel: PanelKind) => void;
+  openPanel: (panel: PanelKind) => void;
+  closePanel: (panel: PanelKind) => void;
+  // Width of each docked side panel, set by dragging its left edge. Kept per
+  // panel kind (notes want more room than the to-do list) and persisted with
+  // the rest of this store — file-backed, not localStorage.
+  panelWidths: Partial<Record<PanelKind, number>>;
+  setPanelWidth: (panel: PanelKind, width: number) => void;
+  // Width of the left sidebar, dragged by its right edge. Persisted with the
+  // rest of this store so a workspace list sized for long project names comes
+  // back that way.
+  sidebarWidth: number;
+  setSidebarWidth: (width: number) => void;
+
   // Project status tracking
   projectStatuses: Record<string, boolean>;
   setProjectStatus: (path: string, active: boolean) => void;
+
+  // Current git branch per project path, refreshed on the sidebar's tick.
+  // Absent key = not a repo (or not read yet); the UI renders nothing.
+  gitBranches: Record<string, string>;
+  setGitBranch: (path: string, branch: string | null) => void;
 
   // Claude agent status, keyed by agentSessionId: 'working' while the session
   // is generating, 'idle' otherwise. Driven by PTY output activity.
@@ -304,6 +346,14 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
     }),
   })),
 
+  setTabFontSize: (tabId, size) => set((state) => ({
+    workspaces: state.workspaces.map((w) =>
+      w.allTabs[tabId]
+        ? { ...w, allTabs: { ...w.allTabs, [tabId]: { ...w.allTabs[tabId], fontSize: size } } }
+        : w
+    ),
+  })),
+
   setTabColor: (workspaceId, tabId, color) => set((state) => ({
     workspaces: state.workspaces.map((w) => {
       if (w.id !== workspaceId) return w;
@@ -349,7 +399,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
         target = findPane(w.layout, paneId);
       }
       if (!target || target.pane.type !== 'pane') return w;
-      const tabs = target.pane.tabIds as string[];
+      // Cycle in the order the strip SHOWS — grouped by zone (AI, terminals,
+      // browsers) — not raw insertion order, or Ctrl+Tab would jump between zones.
+      const tabs = zoneOrdered(target.pane.tabIds as string[], w.allTabs);
       if (tabs.length < 2) return w;
       const currentIdx = Math.max(0, tabs.indexOf(target.pane.activeTabId));
       const nextIdx = (currentIdx + direction + tabs.length) % tabs.length;
@@ -438,6 +490,23 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
     }),
   })),
 
+  reorderTab: (workspaceId, paneId, tabId, targetTabId, side) => set((state) => ({
+    workspaces: state.workspaces.map((w) => {
+      if (w.id !== workspaceId || tabId === targetTabId) return w;
+      const newLayout = JSON.parse(JSON.stringify(w.layout));
+      const target = findPane(newLayout, paneId);
+      if (!target || target.pane.type !== 'pane') return w;
+      const ids = (target.pane.tabIds as string[]).filter((x) => x !== tabId);
+      if (ids.length === target.pane.tabIds.length) return w; // tabId isn't in this pane
+      const at = ids.indexOf(targetTabId);
+      if (at < 0) return w;
+      ids.splice(side === 'before' ? at : at + 1, 0, tabId);
+      target.pane.tabIds = ids;
+      target.pane.activeTabId = tabId;
+      return { ...w, layout: newLayout };
+    }),
+  })),
+
   updateLayout: (workspaceId, layout) => set((state) => ({
     workspaces: state.workspaces.map((w) =>
       w.id === workspaceId ? { ...w, layout } : w
@@ -463,10 +532,30 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
     }),
   })),
 
+  panelWidths: {},
+  setPanelWidth: (panel, width) => set((state) => ({
+    panelWidths: { ...state.panelWidths, [panel]: width },
+  })),
+
+  sidebarWidth: SIDEBAR_DEFAULT_WIDTH,
+  setSidebarWidth: (width) => set({
+    sidebarWidth: Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width))),
+  }),
+
   projectStatuses: {},
   setProjectStatus: (path, active) => set((state) => ({
     projectStatuses: { ...state.projectStatuses, [path]: active }
   })),
+
+  gitBranches: {},
+  setGitBranch: (path, branch) => set((state) => {
+    // No-op when unchanged: this runs every 10s for every workspace and a
+    // fresh object each time would re-render the whole sidebar for nothing.
+    if (state.gitBranches[path] === (branch ?? undefined)) return state;
+    const next = { ...state.gitBranches };
+    if (branch) next[path] = branch; else delete next[path];
+    return { gitBranches: next };
+  }),
 
   agentStatus: {},
   setAgentStatus: (sessionId, status) => set((state) => {
@@ -487,6 +576,19 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
 
   activeView: 'dashboard',
   setActiveView: (view) => set({ activeView: view }),
+
+  openPanels: [],
+  togglePanel: (panel) => set((state) => ({
+    openPanels: state.openPanels.includes(panel)
+      ? state.openPanels.filter((p) => p !== panel)
+      : [...state.openPanels, panel],
+  })),
+  openPanel: (panel) => set((state) =>
+    state.openPanels.includes(panel) ? state : { openPanels: [...state.openPanels, panel] }
+  ),
+  closePanel: (panel) => set((state) => ({
+    openPanels: state.openPanels.filter((p) => p !== panel),
+  })),
 }), {
   // ── Session persistence ────────────────────────────────────────────────
   // Saves the open workspaces, their split layout, every tab (type, title,
@@ -496,15 +598,57 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
   // runtime state (PTY status, unread flags, project running-status) is
   // deliberately excluded — it's rebuilt from scratch as terminals re-spawn.
   name: 'equilibrium-workspace-session',
-  version: 2,
+  version: 4,
   // v1 -> v2: the Cheat Sheet view was removed. A session persisted while it
   // was open would otherwise restore to a view that no longer renders, i.e.
   // a blank window. Rewriting it here also drops the last stored trace of
   // that view from the session file on the next save.
+  // v2 -> v3: the first tab of a project workspace stopped being "the Claude
+  // conversation list" and became the workspace's own dashboard (conversations
+  // AND addresses). Sessions saved before that carry the old title, and a tab
+  // title is never recomputed at runtime — so rename it here, once.
+  // v3 -> v4: WSL support was dropped — everything runs in PowerShell. Names
+  // carried the environment (" · PS", " · WSL", "Workspace · PS"); strip it,
+  // move any leftover WSL terminal to PowerShell, and drop the per-tab
+  // environment field.
   migrate: (persisted, version) => {
-    const state = persisted as { activeView?: string } | undefined;
-    if (version < 2 && state && state.activeView === 'cheatsheet') {
+    const state = persisted as
+      | {
+          activeView?: string;
+          workspaces?: {
+            name?: string;
+            allTabs?: Record<string, TabConfig & { agentEnv?: string }>;
+            metadata?: Record<string, unknown>;
+          }[];
+        }
+      | undefined;
+    if (!state) return state as never;
+    if (version < 2 && state.activeView === 'cheatsheet') {
       state.activeView = 'dashboard';
+    }
+    if (version < 3) {
+      for (const w of state.workspaces ?? []) {
+        for (const tab of Object.values(w.allTabs ?? {})) {
+          if (tab.type === 'ai-dashboard' && tab.title?.startsWith('Claude')) {
+            tab.title = tab.title.replace(/^Claude/, 'Workspace');
+          }
+        }
+      }
+    }
+    if (version < 4) {
+      const envSuffix = / · (PS|WSL)$/;
+      for (const w of state.workspaces ?? []) {
+        if (w.name) w.name = w.name.replace(envSuffix, '');
+        if (w.metadata) delete w.metadata.agentShell;
+        for (const tab of Object.values(w.allTabs ?? {})) {
+          delete tab.agentEnv;
+          if (tab.title) tab.title = tab.title.replace(envSuffix, '');
+          if (tab.shell === 'wsl' || tab.shell === 'wsl.exe') {
+            tab.shell = 'powershell.exe';
+            if (tab.title === 'WSL') tab.title = 'PowerShell';
+          }
+        }
+      }
     }
     return state as never;
   },
@@ -557,5 +701,15 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
     })),
     activeWorkspaceId: state.activeWorkspaceId,
     activeView: state.activeView,
+    panelWidths: state.panelWidths,
+    sidebarWidth: state.sidebarWidth,
+    // Keep the green "finished, not read yet" ring across restarts, but
+    // only for conversations that still have an open tab.
+    agentUnread: Object.fromEntries(
+      Object.keys(state.agentUnread)
+        .filter((id) => state.workspaces.some((w) =>
+          Object.values(w.allTabs).some((t) => t.agentSessionId === id)))
+        .map((id) => [id, true])
+    ),
   }),
 }));

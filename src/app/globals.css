@@ -32,13 +32,40 @@ body {
 
 /* Custom Scrollbar */
 ::-webkit-scrollbar {
+  /* `width` governs vertical bars only. Without `height` a HORIZONTAL bar
+     falls back to WebView2's ~15px default, which ate a third of the 36px
+     tab strip and drew over the tabs themselves. */
   width: 6px;
+  height: 6px;
+}
+
+/* Used in several places for the thin overlay look. The ::-webkit rules above
+   already cover Chromium; this adds the Firefox-side equivalent so the class
+   is not a no-op if the webview ever changes. */
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 ::-webkit-scrollbar-track {
   @apply bg-transparent;
 }
 ::-webkit-scrollbar-thumb {
   @apply bg-white/10 rounded-full hover:bg-white/20 transition-colors;
+}
+
+/* ── Click flash on shortcut buttons ────────────────────────────────────────
+   Opening a folder/file/link happens in another window, so the button itself
+   gives no sign the click registered. `flashClick()` (lib/clickFlash) adds
+   this class for one run: a brand-coloured glow that fades out. */
+.click-flash {
+  animation: click-flash 450ms ease-out;
+}
+@keyframes click-flash {
+  0%   { background-color: rgba(14, 165, 233, 0.55); color: #fff; box-shadow: 0 0 0 1px #7dd3fc, 0 0 10px rgba(14, 165, 233, 0.6); }
+  100% { box-shadow: 0 0 0 1px transparent, 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .click-flash { animation-duration: 1ms; }
 }
 
 /* ── Split-flap datetime picker (TimeView) ──────────────────────────────────
@@ -68,21 +95,32 @@ body {
 /* ---- Sidebar AI-status rings ----------------------------------------
    A conversation row (or workspace pill) wears a thin ring instead of a
    status dot, so the ring never collides with the tab-color dot:
-   - .ai-ring-done    → solid ring, same tone as the conversation rail
+   - .ai-ring-done    → solid ring
    - .ai-ring-working → faint ring + one bright segment circling the edge
-   .ai-ring-subtle lowers both for the already-busy workspace pill. */
+   Both in the port toggles' green, on every row — including the light
+   "you are here" one, where white used to vanish.
+   .ai-ring-subtle lowers the working ring for the already-busy workspace pill. */
 @property --ai-ring-angle {
   syntax: '<angle>';
   inherits: false;
   initial-value: 0deg;
 }
+.ai-ring-done,
+.ai-ring-working {
+  /* The same emerald as the sidebar's port toggles (bg-emerald-500), so
+     agent status reads one way across the sidebar. */
+  --ai-ring-green-rgb: 16 185 129;
+}
 .ai-ring-done {
-  outline: 2px solid rgba(255, 255, 255, var(--ai-ring-alpha, 0.55));
+  /* Finished conversation: solid and deliberately NOT dimmed by
+     .ai-ring-subtle — a done workspace should read as done at a glance.
+     Slightly thinner than the working ring so it sits quieter. */
+  outline: 1.5px solid rgb(var(--ai-ring-green-rgb));
   outline-offset: 0;
 }
 .ai-ring-working {
   position: relative;
-  outline: 2px solid rgba(255, 255, 255, calc(var(--ai-ring-alpha, 0.55) * 0.35));
+  outline: 2px solid rgb(var(--ai-ring-green-rgb) / calc(var(--ai-ring-alpha, 0.55) * 0.35));
   outline-offset: 0;
 }
 .ai-ring-working::before {
@@ -95,7 +133,7 @@ body {
   background: conic-gradient(
     from var(--ai-ring-angle),
     transparent 0 70%,
-    rgba(255, 255, 255, var(--ai-ring-glow, 0.9)) 88%,
+    rgb(var(--ai-ring-green-rgb) / var(--ai-ring-glow, 0.9)) 88%,
     transparent 100%
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -114,3 +152,31 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .ai-ring-working::before { animation: none; }
 }
+
+/* ---- Note editor body -------------------------------------------------
+   The editor is a contentEditable, so the browser's UA styles are all it
+   would otherwise get — and Tailwind's preflight strips those, leaving
+   paragraphs and lists visually identical. These rules give the note the
+   minimum typographic structure to be readable, and nothing more: the
+   toolbar only emits bold/italic/underline, alignment, size and family. */
+/* Links inside a note body. The note stays plain rich text: URLs are painted
+   by the CSS Custom Highlight API (see NoteEditor), not wrapped in <a>, so the
+   saved HTML and the caret are left untouched. Same blue as to-do links. */
+::highlight(eq-note-link) {
+  color: #7dd3fc;
+  text-decoration: underline;
+  text-decoration-color: rgba(125, 211, 252, 0.45);
+}
+
+.note-body p { margin: 0 0 0.6em; }
+.note-body p:last-child { margin-bottom: 0; }
+.note-body div { min-height: 1.4em; }
+.note-body ul,
+.note-body ol { margin: 0 0 0.6em; padding-left: 1.4em; }
+.note-body ul { list-style: disc; }
+.note-body ol { list-style: decimal; }
+.note-body a { color: #7dd3fc; text-decoration: underline; }
+.note-body b, .note-body strong { font-weight: 700; color: #fff; }
+/* execCommand emits `<span style="font-size: …">`; keep the line box from
+   collapsing around an enlarged run. */
+.note-body span { line-height: inherit; }

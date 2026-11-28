@@ -2,10 +2,124 @@
 
 import { useState, useEffect } from "react";
 import { invoke } from '@tauri-apps/api/core';
-import { Save, Folder, Info, FolderOpen } from "lucide-react";
+import { Save, Folder, Info, FolderOpen, Smartphone } from "lucide-react";
+import { SETTINGS_CHANGED } from '@/lib/settings';
 
 interface AppSettings {
   default_agent_command?: string;
+}
+
+interface RemoteStatus {
+  enabled: boolean;
+  hasPassword: boolean;
+  url: string | null;
+  urlIp: string | null;
+  error: string | null;
+  phones: number;
+}
+
+// Phone access: its own section with its own button, because turning it on
+// and changing the password take effect at once (they are not part of
+// settings.json and don't wait for "Save Settings").
+function PhoneAccess() {
+  const [status, setStatus] = useState<RemoteStatus | null>(null);
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    invoke<RemoteStatus>('remote_status').then(setStatus).catch((e) => setNote({ ok: false, text: String(e) }));
+  }, []);
+
+  const apply = async (enabled: boolean) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const next = await invoke<RemoteStatus>('remote_configure', { enabled, password: password || null });
+      setStatus(next);
+      setNote({
+        ok: true,
+        text: !enabled ? 'Phone access is off.' : password ? 'Password saved. Phones must log in again.' : 'Phone access is on.',
+      });
+      setPassword('');
+    } catch (e) {
+      setNote({ ok: false, text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const on = !!status?.enabled;
+  return (
+    <section className="bg-white/[0.02] border border-white/5 rounded-3xl p-8 space-y-5">
+      <div className="flex items-center gap-3">
+        <div className="p-2 bg-brand/10 text-brand rounded-xl">
+          <Smartphone size={20} />
+        </div>
+        <h2 className="text-xl font-semibold text-white">Phone Access</h2>
+        <span className={`ml-auto text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-md ${on ? 'bg-emerald-500/20 text-emerald-400' : 'bg-white/5 text-white/30'}`}>
+          {on ? 'On' : 'Off'}
+        </span>
+      </div>
+      <p className="text-xs text-white/40 leading-relaxed">
+        Read and answer your open Claude conversations from your phone. The page is only reachable
+        through your private Tailscale network, and asks for this password. This PC must stay on with
+        Equilibrium running.
+      </p>
+
+      <div className="flex flex-col gap-2">
+        <label className="text-xs uppercase tracking-widest text-white/30 font-bold ml-1">
+          {status?.hasPassword ? 'New password (leave empty to keep the current one)' : 'Password'}
+        </label>
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="At least 6 characters"
+          autoComplete="new-password"
+          className="bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand/40 transition-colors"
+        />
+      </div>
+
+      {on && (status?.urlIp || status?.url) && (
+        <div className="text-sm text-white/70 space-y-1">
+          <div>
+            Open on your phone (Tailscale on):{' '}
+            <span className="font-mono text-emerald-400 select-all">{status.urlIp ?? status.url}</span>
+          </div>
+          {status.urlIp && status.url && (
+            <div className="text-xs text-white/40">
+              Also: <span className="font-mono select-all">{status.url}</span>
+            </div>
+          )}
+          <div className="text-xs text-white/30">
+            {status.phones} phone{status.phones === 1 ? '' : 's'} logged in
+          </div>
+        </div>
+      )}
+      {on && status?.error && <div className="text-sm text-red-400">{status.error}</div>}
+
+      <div className="flex items-center gap-3">
+        <button
+          onClick={() => apply(true)}
+          disabled={busy || (!status?.hasPassword && !password)}
+          className="px-5 py-2.5 bg-brand hover:bg-brand-light text-white text-sm font-bold rounded-xl transition-colors disabled:opacity-40"
+        >
+          {on ? (password ? 'Change password' : 'Refresh') : 'Turn on'}
+        </button>
+        {on && (
+          <button
+            onClick={() => apply(false)}
+            disabled={busy}
+            className="px-5 py-2.5 bg-white/5 hover:bg-white/10 border border-white/10 text-white/70 text-sm font-medium rounded-xl transition-colors disabled:opacity-40"
+          >
+            Turn off
+          </button>
+        )}
+        {note && <span className={`text-sm ${note.ok ? 'text-emerald-400' : 'text-red-400'}`}>{note.text}</span>}
+      </div>
+    </section>
+  );
 }
 
 // Always start with an editable empty object so the form is usable even if
@@ -38,7 +152,9 @@ export default function SettingsView() {
     setMessage(null);
     try {
       await invoke('save_settings', { settings });
-      setMessage({ type: 'success', text: 'Settings saved successfully! Restart the app to apply changes if needed.' });
+      // New conversations pick the command up straight away.
+      window.dispatchEvent(new Event(SETTINGS_CHANGED));
+      setMessage({ type: 'success', text: 'Settings saved. New conversations use the new command.' });
     } catch (err) {
       console.error('Failed to save settings:', err);
       setMessage({ type: 'error', text: 'Failed to save settings. Check permissions.' });
@@ -89,6 +205,8 @@ export default function SettingsView() {
             </div>
           </div>
         </section>
+
+        <PhoneAccess />
 
         <section className="bg-brand/5 border border-brand/10 rounded-3xl p-6 flex gap-4 items-start">
           <div className="p-2 bg-brand/20 text-brand rounded-lg mt-0.5">

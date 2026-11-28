@@ -1,6 +1,6 @@
 {
   "name": "equilibrium-dashboard",
-  "version": "1.0.10",
+  "version": "1.1.20",
   "private": true,
   "scripts": {
     "dev": "next dev -p 5173",
@@ -18,7 +18,9 @@
     "@tauri-apps/plugin-dialog": "^2.7.1",
     "@tauri-apps/plugin-shell": "^2.3.5",
     "@xterm/addon-canvas": "^0.7.0",
+    "@xterm/addon-clipboard": "^0.1.0",
     "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-unicode11": "^0.8.0",
     "@xterm/xterm": "^5.5.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.378.0",

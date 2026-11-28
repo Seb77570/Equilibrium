@@ -1,23 +1,93 @@
 'use client';
-import { useState } from 'react';
-import { useWorkspaceStore } from '@/app/store/workspaceStore';
+import { useState, useRef } from 'react';
+import { useWorkspaceStore, PanelKind } from '@/app/store/workspaceStore';
 import { useTodoStore, useTodos } from '@/app/store/todoStore';
-import { Terminal, FolderTree, ListTodo } from 'lucide-react';
+import { useNoteStore, useNotes, noteHasContent } from '@/app/store/noteStore';
+import { Terminal, FolderTree, ListTodo, NotebookPen } from 'lucide-react';
 import SplitLayout from './SplitLayout';
 import FileExplorer from './FileExplorer';
 import WorkspaceTodo from './WorkspaceTodo';
+import WorkspaceNotes from './WorkspaceNotes';
+
+// Docked side panels. Several can be open at once: they stack top to bottom
+// in one column, in button order. The column's width is dragged from its left
+// edge and stored per panel kind; the terminal always keeps TERMINAL_MIN.
+const PANEL_ORDER: PanelKind[] = ['files', 'todo', 'notes'];
+const PANEL_DEFAULT: Record<PanelKind, number> = { files: 288, todo: 288, notes: 460 };
+const PANEL_MIN = 220;
+const TERMINAL_MIN = 320;
+
+// Toggle button look: lit in the brand colour while its panel is open, so the
+// buttons double as a "what's open" indicator.
+function toggleClass(active: boolean): string {
+  return `relative p-1.5 rounded-md border transition-colors ${
+    active
+      ? 'bg-brand/20 hover:bg-brand/30 text-brand border-brand/50'
+      : 'bg-white/5 hover:bg-white/10 text-white/40 hover:text-brand border-white/10'
+  }`;
+}
 
 export default function WorkspaceView() {
   const { workspaces, activeWorkspaceId } = useWorkspaceStore();
   const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId);
-  // Both overlays occupy the same right-edge slot, so only one can be open.
-  const [panel, setPanel] = useState<'files' | 'todo' | null>(null);
   const projectPath = activeWorkspace?.metadata?.projectPath;
+
+  const openPanels = useWorkspaceStore((s) => s.openPanels);
+  const togglePanel = useWorkspaceStore((s) => s.togglePanel);
+  const closePanel = useWorkspaceStore((s) => s.closePanel);
+  const panelWidths = useWorkspaceStore((s) => s.panelWidths);
+  const setPanelWidth = useWorkspaceStore((s) => s.setPanelWidth);
+
+  // Panels only exist for a workspace bound to a project folder.
+  const shown = projectPath ? PANEL_ORDER.filter((k) => openPanels.includes(k)) : [];
+  const isOpen = (k: PanelKind) => shown.includes(k);
+  // One column holds them all, as wide as the widest open panel wants.
+  const dockWidth = shown.length ? Math.max(...shown.map((k) => panelWidths[k] ?? PANEL_DEFAULT[k])) : 0;
+
+  // ── Panel resize ────────────────────────────────────────────────────────
+  // Dragging only moves a guide line; the width is applied on RELEASE. Resizing
+  // the terminal continuously would bombard ConPTY with size changes, and a
+  // ConPTY out of step with xterm is what corrupted the screen before.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [resize, setResize] = useState<{ startX: number; x: number; rootLeft: number; rootRight: number; minX: number; maxX: number } | null>(null);
+
+  const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !rootRef.current) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const root = rootRef.current.getBoundingClientRect();
+    // The edge may travel between "terminal at its minimum" (leftmost) and
+    // "panel at its minimum" (rightmost), measured once at grab time.
+    const maxX = root.right - PANEL_MIN;
+    const minX = Math.min(maxX, root.left + TERMINAL_MIN);
+    const x = Math.min(maxX, Math.max(minX, e.clientX));
+    setResize({ startX: x, x, rootLeft: root.left, rootRight: root.right, minX, maxX });
+  };
+  const moveResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    setResize((r) => (r ? { ...r, x: Math.min(r.maxX, Math.max(r.minX, e.clientX)) } : r));
+  };
+  const endResize = () => {
+    // A plain click on the edge must not nudge the width (and resize the
+    // terminal) by the few pixels between the border and where it was grabbed.
+    if (resize && shown.length && Math.abs(resize.x - resize.startX) >= 2) {
+      const width = Math.round(resize.rootRight - resize.x);
+      // The column is resized as a whole: every panel in it takes the width.
+      shown.forEach((k) => setPanelWidth(k, width));
+    }
+    setResize(null);
+  };
 
   // Drives the badge on the to-do button: how much is still open here.
   useTodos();
   const openHere = useTodoStore(
     (s) => s.todos.filter((t) => !t.done && t.project_path === projectPath).length
+  );
+
+  // A dot rather than a count on the notes button — a note is either started
+  // or it isn't.
+  useNotes();
+  const hasNote = useNoteStore((s) =>
+    projectPath ? noteHasContent(s.notes[projectPath]?.html ?? '') : false
   );
 
   if (!activeWorkspace) {
@@ -34,32 +104,49 @@ export default function WorkspaceView() {
     );
   }
 
-  return (
-    // `relative` so a fullscreen TabPane (absolute inset-0) anchors here
-    // and covers exactly the workspace area, not the sidebar.
-    <div className="flex-1 flex flex-col min-w-0 bg-[#0f1016] overflow-hidden relative">
-      <SplitLayout
-        node={activeWorkspace.layout}
-        workspaceId={activeWorkspace.id}
-        metadata={activeWorkspace.metadata}
-      />
+  // `shown` is empty without a project path, so '' never reaches a panel.
+  const path = projectPath ?? '';
 
-      {/* Right-edge toggles: files, then this project's to-do list. Hidden
-          while a panel is open (each panel has its own close button). Only
+  return (
+    // Row: the terminal area, then the column of docked side panels when any
+    // is open. The column takes real width, so the terminal resizes beside it
+    // instead of being covered.
+    <div ref={rootRef} className="flex-1 flex min-w-0 bg-[#0f1016] overflow-hidden relative">
+      {/* `relative` so a fullscreen TabPane (absolute inset-0) anchors here
+          and covers exactly the terminal area — not the sidebar, not the panels. */}
+      <div className="flex-1 flex flex-col min-w-0 relative">
+        <SplitLayout
+          node={activeWorkspace.layout}
+          workspaceId={activeWorkspace.id}
+          metadata={activeWorkspace.metadata}
+        />
+      </div>
+
+      {/* Panel toggles: files, to-do, note. Always in the same spot at the top
+          right, beside the window fullscreen toggle: over the tab strip when
+          no panel is open, over the panel column's top strip otherwise. Only
           shown when the workspace is bound to a project path on disk. */}
-      {projectPath && panel === null && (
-        <div className="absolute top-2 right-11 z-[150] flex items-center gap-1">
+      {projectPath && (
+        // right-[118px]: clear of the QuotaPill (right 42→114px) and the
+        // FullscreenToggle (right 8→38px), both fixed at the window's corner.
+        <div className="absolute top-2 right-[118px] z-[150] flex items-center gap-1">
           <button
-            onClick={() => setPanel('files')}
-            title="Show file explorer"
-            className="p-1.5 rounded-md bg-white/5 hover:bg-white/10 text-white/40 hover:text-brand border border-white/10 transition-colors"
+            onClick={() => togglePanel('files')}
+            title={isOpen('files') ? 'Hide file explorer' : 'Show file explorer'}
+            className={toggleClass(isOpen('files'))}
           >
             <FolderTree size={15} />
           </button>
           <button
-            onClick={() => setPanel('todo')}
-            title={openHere > 0 ? `${openHere} open task${openHere > 1 ? 's' : ''}` : 'Show to-do list'}
-            className="relative p-1.5 rounded-md bg-white/5 hover:bg-white/10 text-white/40 hover:text-brand border border-white/10 transition-colors"
+            onClick={() => togglePanel('todo')}
+            title={
+              isOpen('todo')
+                ? 'Hide to-do list'
+                : openHere > 0
+                  ? `${openHere} open task${openHere > 1 ? 's' : ''}`
+                  : 'Show to-do list'
+            }
+            className={toggleClass(isOpen('todo'))}
           >
             <ListTodo size={15} />
             {openHere > 0 && (
@@ -68,15 +155,70 @@ export default function WorkspaceView() {
               </span>
             )}
           </button>
+          <button
+            onClick={() => togglePanel('notes')}
+            title={isOpen('notes') ? 'Hide project note' : hasNote ? 'Show project note' : 'Write a project note'}
+            className={toggleClass(isOpen('notes'))}
+          >
+            <NotebookPen size={15} />
+            {hasNote && (
+              <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-brand" />
+            )}
+          </button>
         </div>
       )}
 
-      {projectPath && panel === 'files' && (
-        <FileExplorer projectPath={projectPath} onClose={() => setPanel(null)} />
+      {shown.length > 0 && (
+        <div
+          className="relative h-full shrink-0 flex flex-col"
+          // CSS clamp at render too: if the window shrinks below what the saved
+          // width assumed, the terminal still keeps TERMINAL_MIN.
+          style={{
+            width: dockWidth,
+            minWidth: PANEL_MIN,
+            maxWidth: `calc(100% - ${TERMINAL_MIN}px)`,
+          }}
+        >
+          {/* Top strip, level with the tab strip. The toggles float over it,
+              so the panels start below them rather than under them. */}
+          <div className="h-9 shrink-0 bg-[#16161a] border-l border-b border-white/10 border-b-white/5" />
+          {shown.map((k, i) => (
+            // Stacked panels share the height equally.
+            <div key={k} className={`flex-1 min-h-0 flex ${i > 0 ? 'border-t border-white/10' : ''}`}>
+              {k === 'files' && <FileExplorer projectPath={path} onClose={() => closePanel('files')} />}
+              {k === 'todo' && (
+                <WorkspaceTodo projectPath={path} workspaceId={activeWorkspace.id} onClose={() => closePanel('todo')} />
+              )}
+              {k === 'notes' && (
+                <WorkspaceNotes projectPath={path} workspaceId={activeWorkspace.id} onClose={() => closePanel('notes')} />
+              )}
+            </div>
+          ))}
+
+          {/* The column's left edge: drag to resize, double-click for the default. */}
+          <div
+            onPointerDown={startResize}
+            onPointerMove={moveResize}
+            onPointerUp={endResize}
+            onPointerCancel={() => setResize(null)}
+            onDoubleClick={() => shown.forEach((k) => setPanelWidth(k, PANEL_DEFAULT[k]))}
+            title="Drag to resize · double-click: default size"
+            className="absolute left-0 top-0 bottom-0 w-1.5 -translate-x-1/2 z-10 cursor-col-resize touch-none hover:bg-brand/40 transition-colors"
+          />
+        </div>
       )}
 
-      {projectPath && panel === 'todo' && (
-        <WorkspaceTodo projectPath={projectPath} onClose={() => setPanel(null)} />
+      {/* While resizing: a guide where the edge will land, over a full-window
+          shield — browser tabs are iframes and would otherwise swallow the
+          pointer the moment it crosses them, freezing the drag. */}
+      {resize && (
+        <>
+          <div className="fixed inset-0 z-[400] cursor-col-resize" />
+          <div
+            className="absolute top-0 bottom-0 w-0.5 bg-brand z-[401] pointer-events-none"
+            style={{ left: resize.x - resize.rootLeft }}
+          />
+        </>
       )}
     </div>
   );

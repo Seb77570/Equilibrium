@@ -1,23 +1,5 @@
 use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 
-/// Translate a Windows path like `C:\Users\foo\bar baz` to its WSL Linux
-/// equivalent `/mnt/c/Users/foo/bar baz`. Drive letter is lowercased.
-/// Anything not matching the `<letter>:\…` shape is returned unchanged so
-/// already-Linux paths or UNC paths pass through intact.
-pub fn windows_to_wsl_path(win_path: &str) -> String {
-    let bytes = win_path.as_bytes();
-    if bytes.len() >= 3
-        && (bytes[0] as char).is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/')
-    {
-        let drive = (bytes[0] as char).to_ascii_lowercase();
-        let rest = &win_path[2..].replace('\\', "/");
-        format!("/mnt/{}{}", drive, rest)
-    } else {
-        win_path.to_string()
-    }
-}
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -37,7 +19,16 @@ pub struct PtySession {
     // prompt bytes are the usual victim). This buffer is the source of truth
     // so the frontend can replay output that never reached xterm. Shared with
     // the reader thread via Arc.
-    pub output_log: Arc<Mutex<Vec<u8>>>,
+    pub output_log: Arc<Mutex<OutputLog>>,
+}
+
+/// The raw PTY bytes we keep for replay, plus where they sit in the full
+/// stream. `start` is the absolute offset of `bytes[0]`: the log is trimmed
+/// from the front as it grows, so without it we could not answer "give me
+/// everything from offset N", which is how a dropped event gets repaired.
+pub struct OutputLog {
+    pub bytes: Vec<u8>,
+    pub start: u64,
 }
 
 // Keep at most this many bytes of scrollback for replay. We only ever replay
@@ -55,14 +46,20 @@ const OUTPUT_LOG_CAP: usize = 256 * 1024;
 /// characters, which is where random wrong letters inside otherwise correct
 /// lines came from. Bytes that are genuinely invalid, rather than merely
 /// unfinished, still become U+FFFD so the stream can never stall on them.
-fn drain_utf8(pending: &mut Vec<u8>) -> String {
+/// Returns the decoded text AND the number of raw bytes it consumed. That byte
+/// count is what lets the frontend detect a dropped event: every emitted chunk
+/// carries its absolute position in the raw stream, and the same positions
+/// address `output_log`, so a gap can be re-fetched exactly.
+fn drain_utf8(pending: &mut Vec<u8>) -> (String, usize) {
     let mut out = String::new();
+    let mut used = 0usize;
     loop {
         match std::str::from_utf8(pending) {
             Ok(s) => {
                 out.push_str(s);
+                used += pending.len();
                 pending.clear();
-                return out;
+                return (out, used);
             }
             Err(e) => {
                 let valid = e.valid_up_to();
@@ -74,12 +71,14 @@ fn drain_utf8(pending: &mut Vec<u8>) -> String {
                     // Real garbage: mark it and carry on decoding the rest.
                     Some(bad) => {
                         pending.drain(..valid + bad);
+                        used += valid + bad;
                         out.push('\u{FFFD}');
                     }
                     // Truncated character: keep its bytes for the next read.
                     None => {
                         pending.drain(..valid);
-                        return out;
+                        used += valid;
+                        return (out, used);
                     }
                 }
             }
@@ -129,6 +128,12 @@ impl Default for PtyState {
 struct PtyOutputEvent {
     id: String,
     data: String,
+    /// Absolute offset of this chunk's first raw byte in the PTY stream.
+    offset: u64,
+    /// Offset just past this chunk. The frontend expects the NEXT event's
+    /// `offset` to equal this; anything else means WebView2 dropped events,
+    /// and the missing range is re-fetched with `get_terminal_range`.
+    next: u64,
 }
 
 #[tauri::command]
@@ -162,8 +167,8 @@ pub fn spawn_terminal(
     let shell_cmd = shell.unwrap_or_else(|| default_shell.to_string());
 
     // Default to a sane minimum if the frontend hasn't measured xterm yet.
-    // Windows ConPTY → WSL has flaky SIGWINCH propagation, so getting the
-    // size right at PTY creation is more important than later resize calls.
+    // Getting the size right at PTY creation matters more than later resize
+    // calls: a TUI reads it once at startup.
     let initial_rows = rows.unwrap_or(24).max(2);
     let initial_cols = cols.unwrap_or(80).max(20);
 
@@ -184,26 +189,8 @@ pub fn spawn_terminal(
     eprintln!("[PTY:{}] openpty OK", id);
 
     let mut cmd = CommandBuilder::new(&shell_cmd);
-    // Windows + WSL quirk: passing a Windows CWD via CommandBuilder::cwd()
-    // (or via `wsl --cd <winpath>`) makes WSL invoke its own wslpath
-    // translation during distro init. That blows up with
-    //   "Catastrophic failure / Wsl/Service/E_UNEXPECTED"
-    // when the path lives under OneDrive (reparse points) or contains
-    // characters the in-distro translator hates.
-    //
-    // Fix: do the C:\…  →  /mnt/c/…  translation ourselves and hand WSL the
-    // already-Linux path. `wsl --cd` accepts Linux paths fine.
-    let is_wsl = cfg!(windows)
-        && (shell_cmd.eq_ignore_ascii_case("wsl") || shell_cmd.eq_ignore_ascii_case("wsl.exe"));
     if let Some(ref dir) = cwd {
-        if is_wsl {
-            let linux_path = windows_to_wsl_path(dir);
-            cmd.arg("--cd");
-            cmd.arg(&linux_path);
-            eprintln!("[PTY:{}] WSL --cd '{}' (translated from '{}')", id, linux_path, dir);
-        } else {
-            cmd.cwd(dir);
-        }
+        cmd.cwd(dir);
     }
     // Set terminal capability env vars explicitly. Without TERM, Ink-based
     // TUIs (Claude Code, modern CLI apps) fall back to broken rendering —
@@ -235,7 +222,7 @@ pub fn spawn_terminal(
         e.to_string()
     })?;
 
-    let output_log: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let output_log: Arc<Mutex<OutputLog>> = Arc::new(Mutex::new(OutputLog { bytes: Vec::new(), start: 0 }));
 
     match state.sessions.lock() {
         Ok(mut sessions) => {
@@ -255,8 +242,54 @@ pub fn spawn_terminal(
     eprintln!("[PTY:{}] Session registered, starting reader thread.", id);
 
     let id_clone = id.clone();
-    let app_clone = app_handle.clone();
     let log_clone = output_log.clone();
+
+    // The reader used to `emit` once per read(). Claude streaming markdown
+    // means dozens of small reads a second, and that message rate is what
+    // congests the WebView2 IPC bridge into dropping events. The reader now
+    // hands decoded chunks to this thread, which coalesces them into at most
+    // one event per frame — an order of magnitude fewer messages, each
+    // carrying more. `recv_timeout` guarantees a partial batch is still
+    // flushed promptly when output goes quiet, so the prompt never stalls.
+    let (tx, rx) = std::sync::mpsc::channel::<(String, u64, u64)>();
+    let app_emit = app_handle.clone();
+    let id_emit = id.clone();
+    thread::spawn(move || { // emitter thread
+        use std::sync::mpsc::RecvTimeoutError;
+        const FLUSH_EVERY: std::time::Duration = std::time::Duration::from_millis(16);
+        const MAX_BATCH: usize = 32 * 1024;
+        let mut batch = String::new();
+        let mut batch_start = 0u64;
+        let mut batch_next = 0u64;
+        let mut since = std::time::Instant::now();
+        loop {
+            let (should_flush, disconnected) = match rx.recv_timeout(FLUSH_EVERY) {
+                Ok((data, start, next)) => {
+                    if batch.is_empty() {
+                        batch_start = start;
+                        since = std::time::Instant::now();
+                    }
+                    batch.push_str(&data);
+                    batch_next = next;
+                    (batch.len() >= MAX_BATCH || since.elapsed() >= FLUSH_EVERY, false)
+                }
+                Err(RecvTimeoutError::Timeout) => (true, false),
+                Err(RecvTimeoutError::Disconnected) => (true, true),
+            };
+            if should_flush && !batch.is_empty() {
+                let _ = app_emit.emit(&format!("pty-output:{}", id_emit), PtyOutputEvent {
+                    id: id_emit.clone(),
+                    data: std::mem::take(&mut batch),
+                    offset: batch_start,
+                    next: batch_next,
+                });
+            }
+            if disconnected {
+                break;
+            }
+        }
+    });
+
     thread::spawn(move || { // reader thread
         let mut buf = [0u8; 4096];
         // Bytes of a character that straddled the end of the last read. The
@@ -268,6 +301,9 @@ pub fn spawn_terminal(
         // random wrong letters in otherwise correct lines came from. The tail
         // now waits here for the rest of its bytes.
         let mut pending: Vec<u8> = Vec::new();
+        // Total raw bytes handed to the emitter so far. Doubles as the
+        // absolute address of the next chunk in `output_log`.
+        let mut emitted: u64 = 0;
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => {
@@ -279,8 +315,8 @@ pub fn spawn_terminal(
                     // still recoverable via get_terminal_buffer. Cap to the
                     // last OUTPUT_LOG_CAP bytes.
                     if let Ok(mut log) = log_clone.lock() {
-                        log.extend_from_slice(&buf[..n]);
-                        let overflow = log.len().saturating_sub(OUTPUT_LOG_CAP);
+                        log.bytes.extend_from_slice(&buf[..n]);
+                        let overflow = log.bytes.len().saturating_sub(OUTPUT_LOG_CAP);
                         if overflow > 0 {
                             // Never cut mid-line: extend the trim to the next
                             // newline so a replayed buffer starts at a clean
@@ -288,22 +324,28 @@ pub fn spawn_terminal(
                             // a multi-byte character (which produced garbage
                             // glyphs and cursor offsets on reconnect replays).
                             let mut cut = overflow;
-                            while cut < log.len() && log[cut] != b'\n' {
+                            while cut < log.bytes.len() && log.bytes[cut] != b'\n' {
                                 cut += 1;
                             }
-                            if cut < log.len() {
+                            if cut < log.bytes.len() {
                                 cut += 1; // drop the newline itself too
                             }
-                            log.drain(..cut);
+                            log.bytes.drain(..cut);
+                            log.start += cut as u64;
                         }
                     }
                     pending.extend_from_slice(&buf[..n]);
-                    let data = drain_utf8(&mut pending);
+                    let (data, used) = drain_utf8(&mut pending);
                     if !data.is_empty() {
-                        let _ = app_clone.emit(&format!("pty-output:{}", id_clone), PtyOutputEvent {
-                            id: id_clone.clone(),
-                            data,
-                        });
+                        // Position this chunk in the raw stream before handing
+                        // it off: `emitted` counts bytes actually decoded, so
+                        // it stays aligned with the offsets that address
+                        // `output_log` even when a character straddles a read.
+                        let start = emitted;
+                        emitted += used as u64;
+                        if tx.send((data, start, emitted)).is_err() {
+                            break; // emitter thread gone — nothing left to feed
+                        }
                     }
                 }
                 Err(e) => {
@@ -353,9 +395,52 @@ pub fn get_terminal_buffer(
     match sessions.get(&id) {
         Some(session) => {
             let log = session.output_log.lock().map_err(|e| format!("output_log lock poisoned: {}", e))?;
-            Ok(String::from_utf8_lossy(&log).to_string())
+            Ok(String::from_utf8_lossy(&log.bytes).to_string())
         }
         None => Ok(String::new()),
+    }
+}
+
+/// Everything the log holds from absolute offset `from` onward, plus the
+/// offset just past what we returned.
+///
+/// This is the repair path for a dropped event: the frontend notices the
+/// incoming chunk does not start where the last one ended and asks for the
+/// hole. When `from` predates the trimmed window the bytes are genuinely gone
+/// — we return what we still have and report the real start, so the caller
+/// resynchronises instead of staying permanently offset.
+#[derive(serde::Serialize)]
+pub struct TerminalRange {
+    pub data: String,
+    pub from: u64,
+    pub next: u64,
+}
+
+#[tauri::command]
+pub fn get_terminal_range(
+    state: tauri::State<'_, PtyState>,
+    id: String,
+    from: u64,
+    to: u64,
+) -> Result<TerminalRange, String> {
+    let sessions = state.sessions.lock().map_err(|e| format!("PtyState lock poisoned: {}", e))?;
+    match sessions.get(&id) {
+        Some(session) => {
+            let log = session.output_log.lock().map_err(|e| format!("output_log lock poisoned: {}", e))?;
+            let log_end = log.start + log.bytes.len() as u64;
+            // The caller wants exactly the hole [from, to). Clamp it to what
+            // the trimmed window still holds — never past `to`, or we would
+            // hand back bytes the caller is about to write itself.
+            let begin = from.max(log.start).min(log_end);
+            let end = to.min(log_end).max(begin);
+            let slice = &log.bytes[(begin - log.start) as usize..(end - log.start) as usize];
+            Ok(TerminalRange {
+                data: String::from_utf8_lossy(slice).to_string(),
+                from: begin,
+                next: end,
+            })
+        }
+        None => Ok(TerminalRange { data: String::new(), from, next: from }),
     }
 }
 
@@ -377,6 +462,24 @@ pub fn resize_terminal(
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// tab id → pid of the shell that tab is running.
+///
+/// The workspace dashboard uses this to tell which listening ports came out of
+/// which terminal: a dev server started in a tab is a descendant of that tab's
+/// shell, so a port whose ancestor chain contains one of these pids belongs to
+/// that tab (see ports.rs).
+#[tauri::command]
+pub fn terminal_pids(state: tauri::State<'_, PtyState>) -> Result<HashMap<String, u32>, String> {
+    let sessions = state
+        .sessions
+        .lock()
+        .map_err(|e| format!("PtyState lock poisoned: {}", e))?;
+    Ok(sessions
+        .iter()
+        .filter_map(|(id, s)| s.child_pid.map(|pid| (id.clone(), pid)))
+        .collect())
 }
 
 // Sanity check: lets the frontend confirm Rust IPC is responsive before
@@ -585,9 +688,9 @@ mod tests {
             let mut pending = Vec::new();
             let mut out = String::new();
             pending.extend_from_slice(&bytes[..cut]);
-            out.push_str(&drain_utf8(&mut pending));
+            out.push_str(&drain_utf8(&mut pending).0);
             pending.extend_from_slice(&bytes[cut..]);
-            out.push_str(&drain_utf8(&mut pending));
+            out.push_str(&drain_utf8(&mut pending).0);
             assert_eq!(out, text, "cut at byte {cut}");
             assert!(pending.is_empty(), "leftover bytes for cut at {cut}");
         }
@@ -597,10 +700,10 @@ mod tests {
     #[test]
     fn truncated_tail_is_held_back() {
         let mut pending = b"abc\xc3".to_vec(); // 'é' missing its second byte
-        assert_eq!(drain_utf8(&mut pending), "abc");
+        assert_eq!(drain_utf8(&mut pending).0, "abc");
         assert_eq!(pending, b"\xc3");
         pending.push(0xa9);
-        assert_eq!(drain_utf8(&mut pending), "é");
+        assert_eq!(drain_utf8(&mut pending).0, "é");
         assert!(pending.is_empty());
     }
 
@@ -608,7 +711,7 @@ mod tests {
     #[test]
     fn invalid_bytes_do_not_stall() {
         let mut pending = b"a\xffb".to_vec();
-        assert_eq!(drain_utf8(&mut pending), "a\u{FFFD}b");
+        assert_eq!(drain_utf8(&mut pending).0, "a\u{FFFD}b");
         assert!(pending.is_empty());
     }
 }

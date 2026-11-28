@@ -2,7 +2,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useWorkspaceStore, LayoutNode } from '@/app/store/workspaceStore';
-import { Sparkles, Plus, Pencil, Check, X, Loader2, GitBranch, RefreshCw } from 'lucide-react';
+import { Sparkles, Plus, Pencil, Check, X, Loader2, GitBranch, RefreshCw, MessageSquare } from 'lucide-react';
+import AddressPanel from './AddressPanel';
+import { SETTINGS_CHANGED } from '@/lib/settings';
 
 interface SessionMeta {
   session_id: string;
@@ -13,7 +15,6 @@ interface SessionMeta {
   claude_name: string | null;
   last_activity: string | null;
   git_branch: string | null;
-  env: string;
   mtime: number | null;
 }
 
@@ -26,7 +27,6 @@ interface AiDashboardProps {
   workspaceId: string;
   paneId: string;
   projectPath: string;
-  env: 'powershell' | 'wsl';
 }
 
 function findPaneIdForTab(node: LayoutNode, tabId: string): string | null {
@@ -62,8 +62,8 @@ const sessionCache = new Map<string, { list: SessionMeta[]; at: number }>();
 // the user shouldn't see one update while the other lags.
 const AUTO_REFRESH_MS = 10_000; // 10s
 
-export default function AiDashboard({ workspaceId, paneId, projectPath, env }: AiDashboardProps) {
-  const cacheKey = `${env}::${projectPath}`;
+export default function AiDashboard({ workspaceId, paneId, projectPath }: AiDashboardProps) {
+  const cacheKey = projectPath;
   const [sessions, setSessions] = useState<SessionMeta[]>(() => sessionCache.get(cacheKey)?.list ?? []);
   const [loading, setLoading] = useState(() => !sessionCache.has(cacheKey));
   const [refreshing, setRefreshing] = useState(false);
@@ -89,7 +89,7 @@ export default function AiDashboard({ workspaceId, paneId, projectPath, env }: A
   const refresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      const list = await invoke<SessionMeta[]>('list_claude_sessions', { env, projectPath });
+      const list = await invoke<SessionMeta[]>('list_claude_sessions', { projectPath });
       setSessions(list);
       sessionCache.set(cacheKey, { list, at: Date.now() });
     } catch (e) {
@@ -98,12 +98,17 @@ export default function AiDashboard({ workspaceId, paneId, projectPath, env }: A
       setLoading(false);
       setRefreshing(false);
     }
-  }, [env, projectPath, cacheKey]);
+  }, [projectPath, cacheKey]);
 
+  // Re-read when the settings change (e.g. the first-launch Claude choice).
   useEffect(() => {
-    invoke<any>('get_settings')
-      .then((res) => { if (res?.default_agent_command) setAgentBase(res.default_agent_command); })
-      .catch(() => {});
+    const load = () =>
+      invoke<any>('get_settings')
+        .then((res) => { if (res?.default_agent_command) setAgentBase(res.default_agent_command); })
+        .catch(() => {});
+    load();
+    window.addEventListener(SETTINGS_CHANGED, load);
+    return () => window.removeEventListener(SETTINGS_CHANGED, load);
   }, []);
 
   useEffect(() => {
@@ -122,7 +127,7 @@ export default function AiDashboard({ workspaceId, paneId, projectPath, env }: A
     return /^claude\b/.test(base) ? base.replace(/^claude\b/, `claude ${flag}`) : base;
   };
 
-  const shell = env === 'wsl' ? 'wsl' : 'powershell.exe';
+  const shell = 'powershell.exe';
 
   const openConversation = (s: SessionMeta) => {
     const ws = useWorkspaceStore.getState().workspaces.find((w) => w.id === workspaceId);
@@ -145,7 +150,6 @@ export default function AiDashboard({ workspaceId, paneId, projectPath, env }: A
         cwd: projectPath,
         initialCommand,
         agentSessionId: s.session_id,
-        agentEnv: env,
       } as any,
       paneId
     );
@@ -164,7 +168,6 @@ export default function AiDashboard({ workspaceId, paneId, projectPath, env }: A
         cwd: projectPath,
         initialCommand: buildCmd(`--session-id ${uuid}`),
         agentSessionId: uuid,
-        agentEnv: env,
       } as any,
       paneId
     );
@@ -197,38 +200,45 @@ export default function AiDashboard({ workspaceId, paneId, projectPath, env }: A
     refresh();
   };
 
-  const envLabel = env === 'wsl' ? 'WSL' : 'PowerShell';
+  // Folder name — the path itself is right underneath, so the title can be short.
+  const projectName = projectPath.replace(/[\/]+$/, '').split(/[\/]/).pop() || projectPath;
 
   return (
     <div className="w-full h-full overflow-y-auto custom-scrollbar bg-[#0A0C10] text-white">
       <div className="max-w-3xl mx-auto px-6 py-6">
         {/* Header */}
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-brand/15 text-brand-light">
-              <Sparkles size={20} />
-            </div>
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight">Claude Conversations</h1>
-              <p className="text-[11px] text-white/40 font-mono truncate max-w-[28rem]">
-                {projectPath} · <span className="text-brand-light/70">{envLabel}</span>
-              </p>
-            </div>
+        <div className="flex items-center gap-3 mb-6">
+          <div className="p-2 rounded-xl bg-brand/15 text-brand-light">
+            <Sparkles size={20} />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-lg font-semibold tracking-tight truncate">{projectName}</h1>
+            <p className="text-[11px] text-white/40 font-mono truncate max-w-[28rem]">
+              {projectPath}
+            </p>
+          </div>
+        </div>
+
+        {/* Conversations */}
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <MessageSquare size={14} className="text-white/30" />
+            <h2 className="text-xs font-bold uppercase tracking-wider text-white/40">Conversations</h2>
           </div>
           <div className="flex items-center gap-2">
             <button
               onClick={refresh}
               disabled={refreshing}
               title="Refresh"
-              className="p-2 rounded-lg bg-white/5 text-white/40 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-50"
+              className="p-1.5 rounded-lg bg-white/5 text-white/40 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-50"
             >
               <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
             </button>
             <button
               onClick={newConversation}
-              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-brand text-white hover:bg-brand-dark transition-all shadow-lg shadow-brand/20 text-xs font-bold uppercase tracking-wider"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-brand text-white hover:bg-brand-dark transition-all shadow-lg shadow-brand/20 text-[11px] font-bold uppercase tracking-wider"
             >
-              <Plus size={14} /> New conversation
+              <Plus size={13} /> New conversation
             </button>
           </div>
         </div>
@@ -238,7 +248,7 @@ export default function AiDashboard({ workspaceId, paneId, projectPath, env }: A
           <div className="text-center text-white/30 text-sm py-12">Loading conversations…</div>
         ) : sessions.length === 0 ? (
           <div className="text-center text-white/30 text-sm py-12">
-            No conversations yet for this project in {envLabel}.<br />
+            No conversations yet for this project.<br />
             Start one with “New conversation”.
           </div>
         ) : (
@@ -340,6 +350,8 @@ export default function AiDashboard({ workspaceId, paneId, projectPath, env }: A
             })}
           </div>
         )}
+
+        <AddressPanel workspaceId={workspaceId} projectPath={projectPath} />
       </div>
     </div>
   );

@@ -6,11 +6,19 @@ import { useWorkspaceStore } from "@/app/store/workspaceStore";
 import ProjectCard from "@/components/ProjectCard";
 import SettingsView from "@/components/SettingsView";
 import TodoView from "@/components/TodoView";
+import NotesView from "@/components/NotesView";
 import TimeView from "@/components/TimeView";
 import WorkspaceView from "@/components/Workspace/WorkspaceView";
 import PortMonitor from "@/components/PortMonitor";
 import FullscreenToggle from "@/components/FullscreenToggle";
+import AttentionBadge from "@/components/AttentionBadge";
+import KeepAwake from "@/components/KeepAwake";
+import QuotaPill from "@/components/QuotaPill";
+import RemoteBridge from "@/components/RemoteBridge";
+import FirstLaunchChoice from "@/components/FirstLaunchChoice";
+import { PROJECTS_CHANGED } from "@/lib/aliases";
 import { useTimeTracker } from "@/app/store/timeStore";
+import { usePortScan, useProjectIndex } from "@/app/store/portStore";
 import { SortableProject } from "@/components/SortableProject";
 import DetachedTabView from "@/components/DetachedTabView";
 import { invoke } from '@tauri-apps/api/core';
@@ -46,10 +54,9 @@ interface Project {
   description?: string;
   port?: number;
   dev_command?: string;
-  instructions?: string;
   install_path?: string;
+  aliases?: { id: string; name: string; path: string; is_dir: boolean }[];
   executable_path?: string;
-  claude_env?: string;
   links?: {
     github?: string;
     vercel?: string;
@@ -123,6 +130,12 @@ function MainDashboard() {
   // a crashed app loses ≤60s of an in-progress session.
   useTimeTracker();
 
+  // Keeps the listening-port table fresh (which localhost addresses are up,
+  // and which program owns each) plus the registry's dev commands, used when
+  // an address is started from the workspace dashboard or the sidebar.
+  usePortScan();
+  useProjectIndex();
+
   // Listen for reattach events from detached windows.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -184,6 +197,11 @@ function MainDashboard() {
 
   useEffect(() => {
     fetchProjects();
+    // A shortcut added from the sidebar's "+" changes a project behind the
+    // dashboard's back: reload so its card shows it.
+    const reload = () => { void fetchProjects(); };
+    window.addEventListener(PROJECTS_CHANGED, reload);
+    return () => window.removeEventListener(PROJECTS_CHANGED, reload);
   }, []);
 
   // --- Add a project by folder path (native picker or pasted path) ---
@@ -375,6 +393,11 @@ function MainDashboard() {
     <main className="flex h-screen w-screen overflow-hidden bg-base">
       <PortMonitor projects={projects} />
       <FullscreenToggle />
+      <QuotaPill />
+      <AttentionBadge />
+      <KeepAwake />
+      <RemoteBridge />
+      <FirstLaunchChoice />
       <Sidebar activeView={activeView} onNavigate={setActiveView} />
       
       <div className="flex-1 relative">
@@ -384,6 +407,10 @@ function MainDashboard() {
 
         <div className={`absolute inset-0 p-8 overflow-y-auto transition-opacity duration-300 ${activeView === 'todo' ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}>
           <TodoView />
+        </div>
+
+        <div className={`absolute inset-0 p-8 overflow-hidden transition-opacity duration-300 ${activeView === 'notes' ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}>
+          <NotesView />
         </div>
 
         <div className={`absolute inset-0 p-8 overflow-y-auto transition-opacity duration-300 ${activeView === 'time' ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}>
@@ -548,10 +575,9 @@ function MainDashboard() {
                                 port={project.port}
                                 path={project.path}
                                 dev_command={project.dev_command}
-                                instructions={project.instructions}
                                 install_path={project.install_path}
+                                aliases={project.aliases}
                                 executable_path={project.executable_path}
-                                claude_env={project.claude_env}
                                 links={project.links}
                                 isDragging={activeId === project.path}
                                 onUpdate={fetchProjects}
@@ -580,10 +606,9 @@ function MainDashboard() {
                     port={activeProject.port}
                     path={activeProject.path}
                     dev_command={activeProject.dev_command}
-                    instructions={activeProject.instructions}
                     install_path={activeProject.install_path}
+                    aliases={activeProject.aliases}
                     executable_path={activeProject.executable_path}
-                    claude_env={activeProject.claude_env}
                     links={activeProject.links}
                     isDragging={true}
                     onUpdate={fetchProjects}
@@ -622,10 +647,9 @@ function DroppableSection({ id, sectionProjects, activeId, onUpdate, color }: { 
               port={project.port}
               path={project.path}
               dev_command={project.dev_command}
-              instructions={project.instructions}
               install_path={project.install_path}
+              aliases={project.aliases}
               executable_path={project.executable_path}
-              claude_env={project.claude_env}
               links={project.links}
               isDragging={activeId === project.path}
               onUpdate={onUpdate}

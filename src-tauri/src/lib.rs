@@ -4,6 +4,11 @@ mod pty;
 mod claude_sessions;
 mod time_tracking;
 mod todos;
+mod notes;
+mod ports;
+mod desktop;
+mod remote;
+mod quota;
 
 #[cfg(not(debug_assertions))]
 mod static_server;
@@ -59,7 +64,6 @@ pub fn run() {
             project::run_dev_command,
             project::open_url,
             project::open_antigravity,
-            project::open_claude,
             project::is_port_open,
             project::open_path,
             project::list_dir,
@@ -68,21 +72,39 @@ pub fn run() {
             project::show_in_folder,
             project::save_project_config,
             project::save_clipboard_image,
+            desktop::read_clipboard_paste,
+            desktop::save_dropped_file,
+            project::add_project_alias,
+            project::remove_project_alias,
+            project::update_project_alias,
+            project::needs_agent_command_choice,
+            project::choose_agent_command,
+            desktop::set_attention_badge,
+            desktop::set_keep_awake,
             project::get_settings,
             project::save_settings,
             project::session_load,
             project::session_save,
+            project::git_branch,
+            project::git_branches,
+            project::git_checkout,
+            project::project_addresses_get,
+            project::project_addresses_save,
+            project::project_package_manager,
+            project::sweep_invented_addresses,
             dashboard::get_dashboard_config,
             dashboard::save_dashboard_config,
             pty::spawn_terminal,
             pty::write_to_terminal,
             pty::resize_terminal,
             pty::get_terminal_buffer,
+            pty::get_terminal_range,
             pty::kill_terminal,
             claude_sessions::list_claude_sessions,
             claude_sessions::read_session_title,
             claude_sessions::set_session_label,
             pty::pty_ping,
+            pty::terminal_pids,
             pty::open_detached_window,
             pty::get_detached_tab_data,
             pty::reattach_tab,
@@ -95,9 +117,27 @@ pub fn run() {
             todos::todo_save,
             todos::todo_delete,
             todos::todos_reorder,
-            todos::todos_clear_done
+            todos::todos_clear_done,
+            todos::todos_mtime,
+            notes::notes_get_all,
+            notes::note_save,
+            ports::list_listening_ports,
+            ports::kill_port,
+            ports::start_server,
+            ports::read_server_log,
+            remote::remote_sync,
+            remote::remote_screen,
+            remote::remote_status,
+            remote::remote_configure,
+            quota::claude_quota_read
         ])
         .setup(|app| {
+            // Pasted screenshots older than a week: off the main thread.
+            std::thread::spawn(|| desktop::clean_old_pastes(7));
+
+            // Phone access (off until a password is set in Settings).
+            remote::init(app.handle());
+
             #[cfg(debug_assertions)]
             {
                 let _ = app.get_webview_window("main").unwrap().open_devtools();
