@@ -103,11 +103,26 @@
           font-weight: 700; flex-shrink: 0; }
   .send:disabled { opacity: .35; }
   .tadd { display: flex; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); align-items: center; }
-  .tadd select, .tadd input { background: #14171C; color: var(--txt); border: 1px solid #242A33;
+  .tadd select, .tadd input, .tadd textarea, .sheet textarea { background: #14171C; color: var(--txt); border: 1px solid #242A33;
     border-radius: 9px; padding: 10px 11px; font-size: 15px; outline: none; }
   .tadd input:focus, .tadd select:focus { border-color: rgba(14,165,233,.6); }
   .tadd select { flex: 1; min-width: 0; }
   .tadd input { flex: 1; min-width: 0; }
+  .tadd textarea, .sheet textarea { flex: 1; min-width: 0; font: inherit; font-size: 16px; line-height: 1.35;
+    resize: none; max-height: 40dvh; overflow-y: auto; }
+  .tadd textarea:focus, .sheet textarea:focus { border-color: rgba(14,165,233,.6); }
+  #tadd { align-items: flex-end; }
+  .ttext.edit { cursor: pointer; }
+  .sheetbg { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 8; display: flex; align-items: flex-end; }
+  .sheet { width: 100%; background: #101318; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0;
+    padding: 14px 14px calc(14px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
+  .sheet .h { font-size: 10px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: rgba(255,255,255,.35); }
+  .sheet textarea { border: 1px solid #242A33; border-radius: 9px; padding: 10px 11px; color: var(--txt); outline: none; }
+  .sheet .btns { display: flex; gap: 8px; justify-content: flex-end; }
+  .sheet .btns button { padding: 10px 18px; border-radius: 9px; font-size: 15px; font-weight: 600; }
+  #ecancel { background: rgba(255,255,255,.08); color: var(--txt); }
+  #esave { background: var(--green); color: #04130d; }
+  #esave:disabled { opacity: .4; }
 
   /* Tasks: same look as the app's workspace To Do panel (todoStatus.tsx),
      scaled for a thumb. Steps are grey headings; each step tints its rows. */
@@ -166,8 +181,8 @@
     <div class="grow"><div id="ttitle" class="t">Tasks</div><div class="s">This project's tasks</div></div>
     <span class="pill" id="tcount"></span>
   </div>
-  <div class="tadd">
-    <input id="ttext" placeholder="New task…" />
+  <div class="tadd" id="tadd">
+    <textarea id="ttext" rows="1" placeholder="New task…"></textarea>
     <button id="tsave" class="send" aria-label="Add">+</button>
   </div>
   <div id="trows" class="scroll"></div>
@@ -194,6 +209,14 @@
   <div class="compose">
     <textarea id="box" rows="2" placeholder="Type or dictate a message…"></textarea>
     <button id="send" class="send" aria-label="Send">↑</button>
+  </div>
+</div>
+
+<div id="esheet" class="sheetbg hidden">
+  <div class="sheet">
+    <div class="h">Edit task</div>
+    <textarea id="etext" rows="3"></textarea>
+    <div class="btns"><button id="ecancel">Cancel</button><button id="esave">Save</button></div>
   </div>
 </div>
 
@@ -607,7 +630,8 @@ function taskRow(t) {
     + `<button data-step="${back || ''}" data-id="${esc(t.id)}" ${back ? '' : 'disabled'} aria-label="${back ? 'Back to ' + STEP_LABEL[back] : 'First step'}">${ICON.up}</button>`
     + `<button data-step="${fwd || ''}" data-id="${esc(t.id)}" ${fwd ? '' : 'disabled'} aria-label="${fwd ? 'Next: ' + STEP_LABEL[fwd] : 'Last step'}">${ICON.down}</button>`
     + `</div>`
-    + `<div class="ttext${t.status === 'reported' ? '' : color}">${inline(t.text)}</div>`
+    + (t.status === 'reported' ? `<div class="ttext">${inline(t.text)}</div>`
+      : `<div class="ttext edit${color}" data-edit="${esc(t.id)}">${inline(t.text)}</div>`)
     + `<div class="tside"><span class="tdate">${addedDate(t.created_ms)}</span>`
     + (t.status === 'reported' ? '' : `<button class="flag ${t.priority ? 'on' : ''}" data-flag="${t.priority ? '0' : '1'}" data-id="${esc(t.id)}" aria-label="${t.priority ? 'Remove flag' : 'Flag as important'}">${ICON.flag(t.priority)}</button>`)
     + `</div></div>`;
@@ -655,17 +679,42 @@ $('trows').addEventListener('click', (e) => {
   const step = e.target.closest('button[data-step]');
   if (step && step.dataset.step) { updateTask({ id: step.dataset.id, status: step.dataset.step }); return; }
   const flag = e.target.closest('button[data-flag]');
-  if (flag) updateTask({ id: flag.dataset.id, priority: flag.dataset.flag === '1' });
+  if (flag) { updateTask({ id: flag.dataset.id, priority: flag.dataset.flag === '1' }); return; }
+  const ed = e.target.closest('[data-edit]');
+  if (ed && !e.target.closest('a')) openEdit(ed.dataset.edit);
+});
+
+// Edit an existing task in a bottom sheet, kept apart from the list so the
+// list refreshing underneath never wipes what is being typed.
+let editId = '';
+function growArea(el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight + 2, innerHeight * 0.4) + 'px'; }
+function openEdit(id) {
+  const t = todoList.find(x => x.id === id);
+  if (!t) return;
+  editId = id; $('etext').value = t.text; $('esheet').classList.remove('hidden');
+  growArea($('etext')); $('etext').focus();
+}
+function closeEdit() { editId = ''; $('esheet').classList.add('hidden'); }
+$('etext').addEventListener('input', () => growArea($('etext')));
+$('ecancel').addEventListener('click', closeEdit);
+$('esheet').addEventListener('click', (e) => { if (e.target === $('esheet')) closeEdit(); });
+$('esave').addEventListener('click', async () => {
+  const text = $('etext').value.trim();
+  if (!text || !editId) return;
+  $('esave').disabled = true;
+  try { await api('/api/todo/status', { id: editId, text }); closeEdit(); todosSig = ''; refreshTodos(); }
+  catch (_) { toast('Change not saved.'); }
+  $('esave').disabled = false;
 });
 $('tsave').addEventListener('click', async () => {
   const text = $('ttext').value.trim();
   if (!text || !todoPath) return;
   $('tsave').disabled = true;
-  try { await api('/api/todo/add', { project_path: todoPath, text }); $('ttext').value = ''; todosSig = ''; refreshTodos(); }
+  try { await api('/api/todo/add', { project_path: todoPath, text }); $('ttext').value = ''; growArea($('ttext')); todosSig = ''; refreshTodos(); }
   catch (_) { toast('Task not added.'); }
   $('tsave').disabled = false;
 });
-$('ttext').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('tsave').click(); });
+$('ttext').addEventListener('input', () => growArea($('ttext')));
 $('ctasks').addEventListener('click', () => { if (current) location.hash = '#t/' + current; });
 $('tback').addEventListener('click', () => { location.hash = todoSid ? '#c/' + todoSid : ''; });
 

@@ -693,6 +693,9 @@ struct TodoStatusBody {
     /// New flag ("important"), or None to leave it.
     #[serde(default)]
     priority: Option<bool>,
+    /// New wording, or None to leave it.
+    #[serde(default)]
+    text: Option<String>,
 }
 
 async fn todo_status(headers: HeaderMap, Json(body): Json<TodoStatusBody>) -> Response {
@@ -709,6 +712,13 @@ async fn todo_status(headers: HeaderMap, Json(body): Json<TodoStatusBody>) -> Re
     };
     let now = now_ms();
     t.updated_ms = now;
+    if let Some(text) = &body.text {
+        let text = text.trim();
+        if text.is_empty() || text.len() > 5000 {
+            return plain(StatusCode::BAD_REQUEST, "Empty or too long");
+        }
+        t.text = text.to_string();
+    }
     if let Some(p) = body.priority {
         t.priority = p;
     }

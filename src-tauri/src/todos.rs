@@ -151,7 +151,21 @@ fn save(app: &AppHandle, storage: &Storage) -> Result<(), String> {
     let json = serde_json::to_string_pretty(storage).map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    // Windows refuses to replace a file another process has open for a moment
+    // (the PC <-> server sync hashes todos.json every 10 s, antivirus scans), so
+    // a single rename failed now and then and the change was lost. Retry for
+    // about a second before giving up.
+    let mut last = String::new();
+    for attempt in 0..20 {
+        match fs::rename(&tmp, &p) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e.to_string(),
+        }
+        if attempt < 19 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    Err(last)
 }
 
 #[tauri::command]
