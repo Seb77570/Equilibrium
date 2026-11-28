@@ -87,7 +87,18 @@
                 border-radius: 9px; padding: 10px 11px; margin-top: 7px; font-size: 14px; }
   .ask button small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; }
 
-  .screen { border-top: 1px solid var(--line); background: #06070a; height: 42dvh; overflow: auto; padding: 8px 10px; }
+  .cbody { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; }
+  /* Console slides up from the bottom, above the keys and the message box. */
+  .screen { border-top: 1px solid var(--line); background: #06070a; height: 42dvh; overflow: auto; padding: 8px 10px;
+            transition: height .25s ease, padding .25s ease; flex-shrink: 0; }
+  .screen.closed { height: 0; padding-top: 0; padding-bottom: 0; border-top-color: transparent; overflow: hidden; }
+  /* Todo slides in from the right over the conversation, under its top bar. */
+  .tpanel { position: absolute; inset: 0; background: var(--bg); display: flex; flex-direction: column;
+            transform: translateX(100%); visibility: hidden; transition: transform .25s ease, visibility 0s linear .25s; z-index: 3; }
+  .tpanel.open { transform: none; visibility: visible; transition: transform .25s ease; }
+  .thead { display: flex; align-items: center; gap: 8px; padding: 10px 14px 0; }
+  .thead .h { font-size: 10px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: rgba(255,255,255,.35); }
+  #trows { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
   .screen pre { font-family: ui-monospace, Consolas, monospace; font-size: 10px; line-height: 1.25; white-space: pre; color: #cfd3da; }
   .keys { display: flex; gap: 6px; padding: 8px 10px 0; }
   .keys button { font-size: 12px; padding: 8px 11px; border-radius: 8px; background: var(--panel); color: var(--txt); }
@@ -180,32 +191,21 @@
   <div id="rows" class="scroll"></div>
 </div>
 
-<div id="todos" class="view hidden">
-  <div class="top">
-    <button id="tback" class="back" aria-label="Back">‹</button>
-    <div class="grow"><div id="ttitle" class="t">Tasks</div><div class="s">This project's tasks</div></div>
-    <span class="pill" id="tcount"></span>
-  </div>
-  <div class="tadd" id="tadd">
-    <textarea id="ttext" rows="1" placeholder="New task…"></textarea>
-    <button id="tsave" class="send" aria-label="Add">+</button>
-  </div>
-  <div id="trows" class="scroll"></div>
-</div>
 
 <div id="conv" class="view hidden">
   <div class="top">
     <button id="back" class="back" aria-label="Back">‹</button>
     <div class="grow"><div id="ctitle" class="t"></div><div id="csub" class="s"></div></div>
     <span id="cstate" class="pill"></span>
-    <button id="ctasks" class="iconbtn">Tasks</button>
-    <button id="scr" class="iconbtn">Screen</button>
+    <button id="ctasks" class="iconbtn">Todo</button>
+    <button id="scr" class="iconbtn">Console</button>
   </div>
+  <div class="cbody">
   <div id="asleep" class="banner info hidden">
     <span>This conversation isn't running on this computer.</span><button id="wake">Start</button>
   </div>
   <div id="msgs" class="scroll"></div>
-  <div id="screen" class="screen hidden"><pre id="screentext"></pre></div>
+  <div id="screen" class="screen closed"><pre id="screentext"></pre></div>
   <div id="keys" class="keys hidden">
     <button data-k="esc">Esc</button><button data-k="up">↑</button><button data-k="down">↓</button>
     <button data-k="enter">Enter</button><button data-k="tab">Tab</button>
@@ -214,6 +214,15 @@
   <div class="compose">
     <textarea id="box" rows="2" placeholder="Type or dictate a message…"></textarea>
     <button id="send" class="send" aria-label="Send">↑</button>
+  </div>
+    <div id="tpanel" class="tpanel" aria-hidden="true">
+      <div class="thead"><span class="h">Todo</span><span class="grow"></span><span class="pill" id="tcount"></span></div>
+      <div class="tadd" id="tadd">
+        <textarea id="ttext" rows="1" placeholder="New task…"></textarea>
+        <button id="tsave" class="send" aria-label="Add">+</button>
+      </div>
+      <div id="trows" class="scroll"></div>
+    </div>
   </div>
 </div>
 
@@ -404,6 +413,7 @@ function openConv(id) {
   refreshConv(true);
 }
 function closeConv() {
+  if (todosOn) closeTodos();
   current = null;
   $('conv').classList.add('hidden');
   $('list').classList.remove('hidden');
@@ -411,7 +421,7 @@ function closeConv() {
 }
 
 function applyChrome() {
-  $('screen').classList.toggle('hidden', !screenOn);
+  $('screen').classList.toggle('closed', !screenOn);
   $('scr').classList.toggle('on', screenOn);
   $('keys').classList.toggle('hidden', !(screenOn || hasQuestion || working));
   // With nothing to navigate, the only key worth showing is Stop.
@@ -452,7 +462,7 @@ function renderItems(items) {
         });
         if (open) {
           hasQuestion = true;
-          card += `<div class="hint">${simple ? "Tap an answer. To type something else, open Screen." : "Several questions: open Screen and answer with the keys."}</div>`;
+          card += `<div class="hint">${simple ? "Tap an answer. To type something else, open Console." : "Several questions: open Console and answer with the keys."}</div>`;
         }
         html += card + '</div>';
       } else {
@@ -810,36 +820,47 @@ $('tsave').addEventListener('click', () => {
   });
 });
 $('ttext').addEventListener('input', () => growArea($('ttext')));
-$('ctasks').addEventListener('click', () => { if (current) location.hash = '#t/' + current; });
-$('tback').addEventListener('click', () => { location.hash = todoSid ? '#c/' + todoSid : ''; });
+// Todo opens as its own history step, so the phone's back gesture closes it.
+let todoPushed = false;
+$('ctasks').addEventListener('click', () => {
+  if (!current) return;
+  if (!todosOn) { todoPushed = true; location.hash = '#t/' + current; }
+  else if (todoPushed) history.back();
+  else location.replace('#c/' + current);
+});
 
 async function openTodos(sid) {
+  if (todosOn && todoSid === sid) return;
   todosOn = true; todoSid = sid; todosSig = ''; doneOpen = false; doneList = null; doneCount = 0; todoList = [];
-  $('list').classList.add('hidden'); $('conv').classList.add('hidden');
-  $('todos').classList.remove('hidden');
+  todoPath = '';
+  $('tpanel').classList.add('open'); $('tpanel').setAttribute('aria-hidden', 'false');
+  $('ctasks').classList.add('on');
+  $('tcount').textContent = '';
   $('trows').innerHTML = '<div class="empty">Loading…</div>';
-  let cwd = convCwd[sid], project = '';
+  let cwd = convCwd[sid];
   if (!cwd) {
-    try { const d = await api(`/api/conv/${sid}?sig=x`); cwd = d.head.cwd; project = d.head.project; convCwd[sid] = cwd; } catch (_) {}
+    try { const d = await api(`/api/conv/${sid}?sig=x`); cwd = d.head.cwd; convCwd[sid] = cwd; } catch (_) {}
   }
-  if (!cwd) { toast("Couldn't find this conversation's project."); location.hash = ''; return; }
+  if (!todosOn || todoSid !== sid) return;   // closed while looking it up
+  if (!cwd) { toast("Couldn't find this conversation's project."); location.replace('#c/' + sid); return; }
   todoPath = cwd;
-  $('ttitle').textContent = 'Tasks · ' + (project || cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop());
   refreshTodos();
 }
 function closeTodos() {
-  todosOn = false; todoPath = '';
-  $('todos').classList.add('hidden');
+  todosOn = false; todoPath = ''; todoPushed = false;
+  $('tpanel').classList.remove('open'); $('tpanel').setAttribute('aria-hidden', 'true');
+  $('ctasks').classList.remove('on');
+  if (editId) closeEdit();
 }
 
 // ── Navigation and polling ──────────────────────────────────────────────────
 function route() {
-  const m = location.hash.match(/^#c\/([\w-]+)$/);
-  const tm = location.hash.match(/^#t\/([\w-]+)$/);
-  if (tm) { if (current) closeConv(); openTodos(tm[1]); return; }
-  if (todosOn) { closeTodos(); if (!m) $('list').classList.remove('hidden'); }
-  if (m) { if (current !== m[1]) openConv(m[1]); }
-  else if (current) closeConv();
+  // #c/<id> = a conversation, #t/<id> = the same conversation with its Todo open.
+  const m = location.hash.match(/^#([ct])\/([\w-]+)$/);
+  if (!m) { if (current) closeConv(); return; }
+  if (current !== m[2]) { if (todosOn) closeTodos(); openConv(m[2]); }
+  if (m[1] === 't') openTodos(m[2]);
+  else if (todosOn) closeTodos();
 }
 addEventListener('hashchange', route);
 
@@ -847,8 +868,7 @@ let ticks = 0;
 setInterval(() => {
   if (document.hidden) return;
   ticks++;
-  if (current) { refreshConv(); refreshScreen(); }
-  else if (todosOn) { if (ticks % 3 === 0) refreshTodos(); }
+  if (current) { refreshConv(); refreshScreen(); if (todosOn && ticks % 3 === 0) refreshTodos(); }
   else if (ticks % 2 === 0) refreshList();
 }, 1000);
 document.addEventListener('visibilitychange', () => {
