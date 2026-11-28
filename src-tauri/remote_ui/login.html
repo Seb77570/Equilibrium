@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -28,9 +28,9 @@
 <form id="f">
   <img src="/icon.png" alt="">
   <h1>Equilibrium</h1>
-  <p>Entre ton mot de passe pour ouvrir tes conversations.</p>
-  <input id="pw" type="password" autocomplete="current-password" placeholder="Mot de passe" autofocus>
-  <button id="go">Ouvrir</button>
+  <p>Enter your password to open your conversations.</p>
+  <input id="pw" type="password" autocomplete="current-password" placeholder="Password" autofocus>
+  <button id="go">Open</button>
   <div id="err"></div>
 </form>
 <script>
@@ -47,11 +47,11 @@
         body: JSON.stringify({ password: pw.value }),
       });
       if (r.ok) { location.reload(); return; }
-      err.textContent = r.status === 429 ? "Trop d'essais. Attends une minute."
-        : r.status === 401 ? 'Mot de passe incorrect.'
-        : "Equilibrium ne répond pas sur le PC.";
+      err.textContent = r.status === 429 ? "Too many attempts. Wait a minute."
+        : r.status === 401 ? 'Wrong password.'
+        : "Equilibrium is not responding on this computer.";
     } catch (_) {
-      err.textContent = "Impossible de joindre le PC.";
+      err.textContent = "Can't reach the computer.";
     }
     go.disabled = false; pw.select();
   });

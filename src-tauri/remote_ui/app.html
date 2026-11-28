@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
@@ -102,21 +102,44 @@
   .send { width: 44px; height: 44px; border-radius: 50%; background: var(--green); color: #04130d; font-size: 20px;
           font-weight: 700; flex-shrink: 0; }
   .send:disabled { opacity: .35; }
-  .tabs { display: flex; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-  .tabs button { flex: 1; font-size: 13px; padding: 8px; border-radius: 9px; background: var(--panel); color: var(--dim); }
-  .tabs button.on { background: rgba(16,185,129,.18); color: #6ee7b7; font-weight: 600; }
   .tadd { display: flex; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); align-items: center; }
-  .tadd select, .tadd input, .task select { background: var(--box); color: var(--txt); border: 1px solid var(--line);
-    border-radius: 9px; padding: 9px; font-size: 14px; }
-  .tadd select { max-width: 34%; }
+  .tadd select, .tadd input { background: #14171C; color: var(--txt); border: 1px solid #242A33;
+    border-radius: 9px; padding: 10px 11px; font-size: 15px; outline: none; }
+  .tadd input:focus, .tadd select:focus { border-color: rgba(14,165,233,.6); }
+  .tadd select { flex: 1; min-width: 0; }
   .tadd input { flex: 1; min-width: 0; }
-  .task { background: var(--panel); border-radius: 11px; padding: 11px 12px; margin-bottom: 8px; }
-  .task .x { font-size: 14px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
-  .task .x.prio::before { content: '★ '; color: #fbbf24; }
-  .task select { margin-top: 8px; padding: 5px 8px; font-size: 12px; }
-  .task.st-doing { border-left: 3px solid #38bdf8; }
-  .task.st-testing { border-left: 3px solid #a78bfa; }
-  .task.st-done { border-left: 3px solid var(--green); }
+
+  /* Tasks: same look as the app's workspace To Do panel (todoStatus.tsx),
+     scaled for a thumb. Steps are grey headings; each step tints its rows. */
+  #trows { padding: 4px 0 20px; }
+  .step { display: flex; align-items: center; gap: 7px; padding: 16px 16px 6px; font-size: 10px; font-weight: 700;
+          letter-spacing: .18em; text-transform: uppercase; color: rgba(255,255,255,.35); }
+  .step .n { margin-left: auto; letter-spacing: 0; font-weight: 600; }
+  .step svg { width: 11px; height: 11px; }
+  button.step { width: 100%; text-align: left; }
+  .trow { display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; border-bottom: 1px solid rgba(255,255,255,.03); }
+  .trow.st-todo { background: rgba(203,213,225,.05); }
+  .trow.st-doing { background: rgba(14,165,233,.06); }
+  .trow.st-testing { background: rgba(139,92,246,.07); }
+  .trow.st-done { background: rgba(245,158,11,.05); }
+  .arrows { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
+  .arrows button { width: 30px; height: 26px; border-radius: 6px; border: 1px solid rgba(255,255,255,.2);
+                   color: rgba(255,255,255,.55); display: flex; align-items: center; justify-content: center; }
+  .arrows button:active { border-color: rgba(255,255,255,.7); color: #fff; }
+  .arrows button:disabled { border-color: rgba(255,255,255,.05); color: rgba(255,255,255,.1); }
+  .arrows svg { width: 14px; height: 14px; }
+  .ttext { flex: 1; min-width: 0; font-size: 14px; line-height: 1.45; color: rgba(255,255,255,.8);
+           white-space: pre-wrap; word-break: break-word; padding-top: 3px; }
+  .ttext a { color: #7dd3fc; }
+  .trow.st-reported .ttext { color: rgba(255,255,255,.25); text-decoration: line-through; }
+  .tside { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; padding-top: 3px; }
+  .tdate { font-size: 10px; color: rgba(255,255,255,.4); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .flag { width: 30px; height: 26px; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.22); }
+  .flag.on { color: #fbbf24; }
+  .flag svg { width: 15px; height: 15px; }
+  .c-green { color: #34d399 !important; } .c-red { color: #fb7185 !important; } .c-pink { color: #f9a8d4 !important; }
+  .c-blue { color: #60a5fa !important; } .c-orange { color: #fb923c !important; } .c-purple { color: #a78bfa !important; }
+  .c-cyan { color: #22d3ee !important; }
   .toast { position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); background: #3b1d1d; color: #fecaca;
            padding: 9px 14px; border-radius: 10px; font-size: 13px; z-index: 9; max-width: 90vw; text-align: center; }
 </style>
@@ -128,49 +151,49 @@
     <div class="t grow">Equilibrium</div>
     <div id="machines" class="seg hidden"></div>
     <span id="pc" class="pill">…</span>
-    <button id="logout" class="iconbtn">Quitter</button>
+    <button id="logout" class="iconbtn">Log out</button>
   </div>
   <div class="tadd">
-    <select id="nproj"><option value="">Nouvelle conversation dans…</option></select>
-    <button id="nstart" class="send" aria-label="Démarrer">+</button>
+    <select id="nproj"><option value="">New conversation in…</option></select>
+    <button id="nstart" class="send" aria-label="Start">+</button>
   </div>
   <div id="rows" class="scroll"></div>
 </div>
 
 <div id="todos" class="view hidden">
   <div class="top">
-    <button id="tback" class="back" aria-label="Retour">‹</button>
-    <div class="grow"><div id="ttitle" class="t">Tâches</div><div class="s">Tâches de ce projet</div></div>
+    <button id="tback" class="back" aria-label="Back">‹</button>
+    <div class="grow"><div id="ttitle" class="t">Tasks</div><div class="s">This project's tasks</div></div>
     <span class="pill" id="tcount"></span>
   </div>
   <div class="tadd">
-    <input id="ttext" placeholder="Nouvelle tâche…" />
-    <button id="tsave" class="send" aria-label="Ajouter">+</button>
+    <input id="ttext" placeholder="New task…" />
+    <button id="tsave" class="send" aria-label="Add">+</button>
   </div>
   <div id="trows" class="scroll"></div>
 </div>
 
 <div id="conv" class="view hidden">
   <div class="top">
-    <button id="back" class="back" aria-label="Retour">‹</button>
+    <button id="back" class="back" aria-label="Back">‹</button>
     <div class="grow"><div id="ctitle" class="t"></div><div id="csub" class="s"></div></div>
     <span id="cstate" class="pill"></span>
-    <button id="ctasks" class="iconbtn">Tâches</button>
-    <button id="scr" class="iconbtn">Écran</button>
+    <button id="ctasks" class="iconbtn">Tasks</button>
+    <button id="scr" class="iconbtn">Screen</button>
   </div>
   <div id="asleep" class="banner info hidden">
-    <span>Cette conversation n'est pas démarrée sur cet ordinateur.</span><button id="wake">Démarrer</button>
+    <span>This conversation isn't running on this computer.</span><button id="wake">Start</button>
   </div>
   <div id="msgs" class="scroll"></div>
   <div id="screen" class="screen hidden"><pre id="screentext"></pre></div>
   <div id="keys" class="keys hidden">
-    <button data-k="esc">Échap</button><button data-k="up">↑</button><button data-k="down">↓</button>
-    <button data-k="enter">Entrée</button><button data-k="tab">Tab</button>
-    <button id="stop" class="stop" data-k="esc">■ Arrêter</button>
+    <button data-k="esc">Esc</button><button data-k="up">↑</button><button data-k="down">↓</button>
+    <button data-k="enter">Enter</button><button data-k="tab">Tab</button>
+    <button id="stop" class="stop" data-k="esc">■ Stop</button>
   </div>
   <div class="compose">
-    <textarea id="box" rows="2" placeholder="Écris ou dicte ton message…"></textarea>
-    <button id="send" class="send" aria-label="Envoyer">↑</button>
+    <textarea id="box" rows="2" placeholder="Type or dictate a message…"></textarea>
+    <button id="send" class="send" aria-label="Send">↑</button>
   </div>
 </div>
 
@@ -205,10 +228,10 @@ function toast(msg) {
 
 function ago(secs) {
   if (secs == null) return '';
-  if (secs < 60) return "à l'instant";
+  if (secs < 60) return 'just now';
   if (secs < 3600) return Math.floor(secs / 60) + ' min';
   if (secs < 86400) return Math.floor(secs / 3600) + ' h';
-  return Math.floor(secs / 86400) + ' j';
+  return Math.floor(secs / 86400) + ' d';
 }
 
 // ── Minimal Markdown (Claude's replies) ─────────────────────────────────────
@@ -291,14 +314,14 @@ let listSig = '';
 async function refreshList() {
   let data;
   try { data = await api('/api/state'); }
-  catch (e) { if (e.message !== 'login') setPc(false, 'Injoignable'); return; }
-  setPc(data.pcOk, data.pcOk ? 'Connecté' : 'Equilibrium ne répond pas');
+  catch (e) { if (e.message !== 'login') setPc(false, 'Unreachable'); return; }
+  setPc(data.pcOk, data.pcOk ? 'Connected' : 'Equilibrium not responding');
   renderMachines(data.machines || []);
   const sig = JSON.stringify(data.convs);
   if (sig === listSig) return;
   listSig = sig;
   if (!data.convs.length) {
-    $('rows').innerHTML = '<div class="empty">Aucune conversation ouverte dans Equilibrium sur cet ordinateur.<br>Ouvre-en une sur cet ordinateur pour la retrouver ici.</div>';
+    $('rows').innerHTML = '<div class="empty">No open conversation in Equilibrium on this computer.<br>Start one above, or open one in the app.</div>';
     return;
   }
   const groups = new Map();
@@ -311,7 +334,7 @@ async function refreshList() {
     html += `<div class="proj">${esc(project)}</div>`;
     for (const c of convs) {
       const cls = c.working ? 'working' : c.unread ? 'done' : !c.live ? 'asleep' : '';
-      const when = c.working ? 'travaille…' : c.unread ? 'fini · ' + ago(c.age) : !c.live ? 'en veille' : ago(c.age);
+      const when = c.working ? 'working…' : c.unread ? 'done · ' + ago(c.age) : !c.live ? 'asleep' : ago(c.age);
       html += `<button class="conv ${cls}" data-id="${esc(c.id)}"><span class="n">${esc(c.title)}</span><span class="w">${esc(when)}</span></button>`;
     }
   }
@@ -344,7 +367,7 @@ function saveDraft(id, v) { try { v ? localStorage.setItem(draftKey(id), v) : lo
 
 function openConv(id) {
   current = id; convSig = ''; screenOn = false; hasQuestion = false; lastItems = [];
-  $('msgs').innerHTML = '<div class="empty">Chargement…</div>';
+  $('msgs').innerHTML = '<div class="empty">Loading…</div>';
   $('ctitle').textContent = ''; $('csub').textContent = ''; $('cstate').textContent = '';
   $('box').value = loadDraft(id);
   $('list').classList.add('hidden');
@@ -380,7 +403,7 @@ function renderItems(items) {
     const last = tools[tools.length - 1];
     const label = last.brief || last.name;
     const running = last.pending && working;
-    html += `<div class="tool ${running ? 'run' : ''}">⚙ ${tools.length} action${tools.length > 1 ? 's' : ''} · ${running ? 'en cours : ' : ''}${esc(label)}</div>`;
+    html += `<div class="tool ${running ? 'run' : ''}">⚙ ${tools.length} action${tools.length > 1 ? 's' : ''} · ${running ? 'running: ' : ''}${esc(label)}</div>`;
     tools = [];
   };
   items.forEach((it, idx) => {
@@ -393,7 +416,7 @@ function renderItems(items) {
         const simple = qs.length === 1 && !qs[0].multiSelect;
         let card = '<div class="ask">';
         qs.forEach((q) => {
-          card += `<div class="q"><b>Claude demande :</b> ${esc(q.question || '')}</div>`;
+          card += `<div class="q"><b>Claude asks:</b> ${esc(q.question || '')}</div>`;
           (q.options || []).forEach((o, i) => {
             const body = `${i + 1}. ${esc(o.label || '')}${o.description ? `<small>${esc(o.description)}</small>` : ''}`;
             card += open && simple ? `<button data-k="${i + 1}">${body}</button>` : `<button disabled style="opacity:.6">${body}</button>`;
@@ -401,7 +424,7 @@ function renderItems(items) {
         });
         if (open) {
           hasQuestion = true;
-          card += `<div class="hint">${simple ? "Touche une réponse. Pour écrire autre chose, ouvre « Écran »." : "Plusieurs questions : ouvre « Écran » et réponds avec les touches."}</div>`;
+          card += `<div class="hint">${simple ? "Tap an answer. To type something else, open Screen." : "Several questions: open Screen and answer with the keys."}</div>`;
         }
         html += card + '</div>';
       } else {
@@ -415,7 +438,7 @@ function renderItems(items) {
     else html += `<div class="note">${esc(it.text)}</div>`;
   });
   flushTools();
-  return html || '<div class="empty">Pas encore de message dans cette conversation.</div>';
+  return html || '<div class="empty">No messages in this conversation yet.</div>';
 }
 
 let convBusy = false;
@@ -433,7 +456,7 @@ async function refreshConv(first) {
     if (h.cwd) convCwd[id] = h.cwd;
     if (data.model) $('csub').dataset.model = data.model.replace(/^claude-/, '').replace(/\[.*$/, '');
     $('csub').textContent = [h.project, $('csub').dataset.model].filter(Boolean).join(' · ');
-    $('cstate').textContent = !live ? 'en veille' : working ? 'travaille…' : 'prêt';
+    $('cstate').textContent = !live ? 'asleep' : working ? 'working…' : 'ready';
     $('cstate').className = 'pill ' + (working ? 'ok' : '');
     if (!data.unchanged || wasWorking !== working) {
       if (!data.unchanged) lastItems = data.items;
@@ -445,7 +468,7 @@ async function refreshConv(first) {
     }
     applyChrome();
   } catch (e) {
-    if (e.status === 404 && id === current) { toast("Cette conversation n'est plus ouverte sur cet ordinateur."); location.hash = ''; }
+    if (e.status === 404 && id === current) { toast("This conversation is no longer open on this computer."); location.hash = ''; }
   } finally {
     convBusy = false;
   }
@@ -457,7 +480,7 @@ async function refreshScreen() {
   try {
     const data = await api('/api/screen/' + current);
     const pre = $('screentext');
-    const text = data.text == null ? "En attente de l'écran…" : data.text;
+    const text = data.text == null ? "Waiting for the screen…" : data.text;
     if (pre.textContent !== text) {
       const sc = $('screen');
       const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40;
@@ -470,14 +493,14 @@ async function refreshScreen() {
 $('back').addEventListener('click', () => { location.hash = ''; });
 $('scr').addEventListener('click', () => {
   screenOn = !screenOn;
-  if (screenOn) { $('screentext').textContent = "En attente de l'écran…"; refreshScreen(); }
+  if (screenOn) { $('screentext').textContent = "Waiting for the screen…"; refreshScreen(); }
   applyChrome();
 });
 
 async function pressKey(k) {
   if (!current) return;
   try { await api('/api/key/' + current, { key: k }); }
-  catch (e) { toast(e.status === 409 ? "La conversation n'est pas démarrée sur cet ordinateur." : "Touche non envoyée."); }
+  catch (e) { toast(e.status === 409 ? "The conversation isn't running on this computer." : "Key not sent."); }
   setTimeout(() => { refreshConv(); refreshScreen(); }, 400);
 }
 $('keys').addEventListener('click', (e) => { const b = e.target.closest('button[data-k]'); if (b) pressKey(b.dataset.k); });
@@ -490,8 +513,8 @@ $('msgs').addEventListener('click', (e) => {
 });
 
 $('wake').addEventListener('click', async () => {
-  try { await api('/api/wake/' + current, {}); toast('Démarrage… quelques secondes.'); }
-  catch (_) { toast("L'ordinateur n'a pas répondu."); }
+  try { await api('/api/wake/' + current, {}); toast('Starting… a few seconds.'); }
+  catch (_) { toast("The computer didn't respond."); }
 });
 
 const box = $('box');
@@ -512,7 +535,7 @@ $('send').addEventListener('click', async () => {
     m.scrollTop = m.scrollHeight;
     setTimeout(refreshConv, 700);
   } catch (e) {
-    toast(e.status === 409 ? "La conversation n'est pas démarrée sur cet ordinateur." : "Message non envoyé. Réessaie.");
+    toast(e.status === 409 ? "The conversation isn't running on this computer." : "Message not sent. Try again.");
   }
   sending = false; $('send').disabled = !live;
 });
@@ -522,7 +545,7 @@ async function loadProjects() {
   try {
     const data = await api('/api/projects');
     const keep = $('nproj').value;
-    $('nproj').innerHTML = '<option value="">Nouvelle conversation dans…</option>'
+    $('nproj').innerHTML = '<option value="">New conversation in…</option>'
       + data.projects.map(p => `<option value="${esc(p.path)}">${esc(p.name)}</option>`).join('');
     if (keep) $('nproj').value = keep;
   } catch (_) {}
@@ -530,27 +553,86 @@ async function loadProjects() {
 $('nproj').addEventListener('focus', loadProjects);
 $('nstart').addEventListener('click', async () => {
   const path = $('nproj').value;
-  if (!path) { toast('Choisis d\'abord un projet.'); return; }
+  if (!path) { toast('Pick a project first.'); return; }
   $('nstart').disabled = true;
   try {
     const { sid } = await api('/api/new', { path });
-    toast('Démarrage de la conversation… quelques secondes.');
+    toast('Starting the conversation… a few seconds.');
     // Wait until the app has opened the tab, then jump into it.
     for (let i = 0; i < 30; i++) {
       await new Promise(r => setTimeout(r, 1000));
       const st = await api('/api/state').catch(() => null);
       if (st && st.convs.some(c => c.id === sid)) { location.hash = '#c/' + sid; break; }
     }
-  } catch (_) { toast("La conversation n'a pas pu être créée."); }
+  } catch (_) { toast("The conversation couldn't be created."); }
   $('nstart').disabled = false;
 });
 loadProjects();
 
 // ── Tasks of one project (opened from a conversation) ───────────────────────
-const STATUSES = [['todo', 'À faire'], ['doing', 'En cours'], ['testing', 'En test'], ['done', 'À annoncer'], ['reported', 'Fini']];
+// Mirrors the app's workspace To Do panel: steps in order with a grey heading
+// and icon, rows tinted by step, up/down arrows to move a task between steps,
+// a flag for "important", the task's own colour on its text, the date it was
+// added, and the finished ones folded under "Done".
+const STEPS = ['todo', 'doing', 'testing', 'done'];
+const STEP_LABEL = { todo: 'Pending', doing: 'Currently working', testing: 'Currently testing', done: 'To report', reported: 'Done' };
+const ICON = {
+  todo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/></svg>',
+  doing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>',
+  testing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v7.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V2"/><path d="M8.5 2h7M7 16h10"/></svg>',
+  done: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
+  flag: (on) => `<svg viewBox="0 0 24 24" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></svg>`,
+};
+const ORDER = ['todo', 'doing', 'testing', 'done', 'reported'];
+const MAX_DONE = 30;
 const normPath = (p) => (p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
-let todosOn = false, todosSig = '', todoPath = '', todoSid = '';
+let todosOn = false, todosSig = '', todoPath = '', todoSid = '', doneOpen = false, todoList = [];
 const convCwd = {};   // session id -> project folder, learned from each conversation
+
+function addedDate(ms) {
+  const d = new Date(ms);
+  const m = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()];
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} · ${d.getDate()} ${m}`;
+}
+
+function taskRow(t) {
+  const i = ORDER.indexOf(t.status);
+  const back = t.status === 'reported' ? 'done' : (i > 0 ? ORDER[i - 1] : null);
+  const fwd = t.status === 'reported' ? null : ORDER[i + 1] || null;
+  const color = t.color ? ' c-' + esc(t.color) : '';
+  return `<div class="trow st-${esc(t.status)}">`
+    + `<div class="arrows">`
+    + `<button data-step="${back || ''}" data-id="${esc(t.id)}" ${back ? '' : 'disabled'} aria-label="${back ? 'Back to ' + STEP_LABEL[back] : 'First step'}">${ICON.up}</button>`
+    + `<button data-step="${fwd || ''}" data-id="${esc(t.id)}" ${fwd ? '' : 'disabled'} aria-label="${fwd ? 'Next: ' + STEP_LABEL[fwd] : 'Last step'}">${ICON.down}</button>`
+    + `</div>`
+    + `<div class="ttext${t.status === 'reported' ? '' : color}">${inline(t.text)}</div>`
+    + `<div class="tside"><span class="tdate">${addedDate(t.created_ms)}</span>`
+    + (t.status === 'reported' ? '' : `<button class="flag ${t.priority ? 'on' : ''}" data-flag="${t.priority ? '0' : '1'}" data-id="${esc(t.id)}" aria-label="${t.priority ? 'Remove flag' : 'Flag as important'}">${ICON.flag(t.priority)}</button>`)
+    + `</div></div>`;
+}
+
+function renderTodos() {
+  const live = todoList.filter(t => t.status !== 'reported');
+  $('tcount').textContent = live.length + ' open';
+  let html = '';
+  for (const s of STEPS) {
+    const items = live.filter(t => t.status === s)
+      .sort((a, b) => (b.priority - a.priority) || (a.order - b.order) || (a.created_ms - b.created_ms));
+    if (!items.length) continue;
+    html += `<div class="step">${ICON[s]}${STEP_LABEL[s]}<span class="n">${items.length}</span></div>`;
+    html += items.map(taskRow).join('');
+  }
+  if (!live.length) html += '<div class="empty">No open task for this project.</div>';
+  const done = todoList.filter(t => t.status === 'reported')
+    .sort((a, b) => (b.reported_ms || b.updated_ms) - (a.reported_ms || a.updated_ms)).slice(0, MAX_DONE);
+  if (done.length) {
+    html += `<button class="step" id="donetoggle">${doneOpen ? '▾' : '▸'} Done<span class="n">${done.length}</span></button>`;
+    if (doneOpen) html += done.map(taskRow).join('');
+  }
+  $('trows').innerHTML = html;
+}
 
 async function refreshTodos() {
   if (!todosOn || !todoPath) return;
@@ -559,27 +641,28 @@ async function refreshTodos() {
   const list = data.todos.filter(t => normPath(t.project_path) === normPath(todoPath));
   const sig = JSON.stringify(list);
   if (sig === todosSig) return;
-  todosSig = sig;
-  $('tcount').textContent = list.filter(t => t.status === 'todo' || t.status === 'doing' || t.status === 'testing').length + ' ouvertes';
-  if (!list.length) { $('trows').innerHTML = '<div class="empty">Aucune tâche pour ce projet.</div>'; return; }
-  $('trows').innerHTML = list.map(t =>
-    `<div class="task st-${esc(t.status)}"><div class="x ${t.priority ? 'prio' : ''}">${esc(t.text)}</div>`
-    + `<select data-id="${esc(t.id)}">${STATUSES.map(([v, l]) => `<option value="${v}" ${v === t.status ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`
-  ).join('');
+  todosSig = sig; todoList = list;
+  renderTodos();
 }
 
-$('trows').addEventListener('change', async (e) => {
-  const s = e.target.closest('select[data-id]');
-  if (!s) return;
-  try { await api('/api/todo/status', { id: s.dataset.id, status: s.value }); todosSig = ''; refreshTodos(); }
-  catch (_) { toast('Changement non enregistré.'); }
+async function updateTask(body) {
+  try { await api('/api/todo/status', body); todosSig = ''; refreshTodos(); }
+  catch (_) { toast('Change not saved.'); }
+}
+
+$('trows').addEventListener('click', (e) => {
+  if (e.target.closest('#donetoggle')) { doneOpen = !doneOpen; renderTodos(); return; }
+  const step = e.target.closest('button[data-step]');
+  if (step && step.dataset.step) { updateTask({ id: step.dataset.id, status: step.dataset.step }); return; }
+  const flag = e.target.closest('button[data-flag]');
+  if (flag) updateTask({ id: flag.dataset.id, priority: flag.dataset.flag === '1' });
 });
 $('tsave').addEventListener('click', async () => {
   const text = $('ttext').value.trim();
   if (!text || !todoPath) return;
   $('tsave').disabled = true;
   try { await api('/api/todo/add', { project_path: todoPath, text }); $('ttext').value = ''; todosSig = ''; refreshTodos(); }
-  catch (_) { toast('Tâche non ajoutée.'); }
+  catch (_) { toast('Task not added.'); }
   $('tsave').disabled = false;
 });
 $('ttext').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('tsave').click(); });
@@ -587,17 +670,17 @@ $('ctasks').addEventListener('click', () => { if (current) location.hash = '#t/'
 $('tback').addEventListener('click', () => { location.hash = todoSid ? '#c/' + todoSid : ''; });
 
 async function openTodos(sid) {
-  todosOn = true; todoSid = sid; todosSig = '';
+  todosOn = true; todoSid = sid; todosSig = ''; doneOpen = false;
   $('list').classList.add('hidden'); $('conv').classList.add('hidden');
   $('todos').classList.remove('hidden');
-  $('trows').innerHTML = '<div class="empty">Chargement…</div>';
+  $('trows').innerHTML = '<div class="empty">Loading…</div>';
   let cwd = convCwd[sid], project = '';
   if (!cwd) {
     try { const d = await api(`/api/conv/${sid}?sig=x`); cwd = d.head.cwd; project = d.head.project; convCwd[sid] = cwd; } catch (_) {}
   }
-  if (!cwd) { toast("Projet de la conversation introuvable."); location.hash = ''; return; }
+  if (!cwd) { toast("Couldn't find this conversation's project."); location.hash = ''; return; }
   todoPath = cwd;
-  $('ttitle').textContent = 'Tâches · ' + (project || cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop());
+  $('ttitle').textContent = 'Tasks · ' + (project || cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop());
   refreshTodos();
 }
 function closeTodos() {

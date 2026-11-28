@@ -675,7 +675,8 @@ async fn todos_list(headers: HeaderMap) -> Response {
     let Some(app) = APP.get() else { return plain(StatusCode::SERVICE_UNAVAILABLE, "Not ready") };
     match crate::todos::todos_get_all(app.clone()) {
         Ok(mut list) => {
-            list.retain(|t| t.status != crate::todos::Status::Reported);
+            // Reported tasks are the archive: the phone shows them folded
+            // under "Done", so send them too (the page keeps the latest few).
             list.sort_by(|a, b| a.project_path.cmp(&b.project_path).then(b.priority.cmp(&a.priority)).then(a.order.cmp(&b.order)));
             Json(json!({ "todos": list })).into_response()
         }
@@ -686,7 +687,12 @@ async fn todos_list(headers: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct TodoStatusBody {
     id: String,
-    status: crate::todos::Status,
+    /// New step, or None to leave it.
+    #[serde(default)]
+    status: Option<crate::todos::Status>,
+    /// New flag ("important"), or None to leave it.
+    #[serde(default)]
+    priority: Option<bool>,
 }
 
 async fn todo_status(headers: HeaderMap, Json(body): Json<TodoStatusBody>) -> Response {
@@ -702,16 +708,21 @@ async fn todo_status(headers: HeaderMap, Json(body): Json<TodoStatusBody>) -> Re
         return plain(StatusCode::NOT_FOUND, "No such task");
     };
     let now = now_ms();
-    t.status = body.status;
     t.updated_ms = now;
-    if body.status.is_finished() && t.done_ms.is_none() {
-        t.done_ms = Some(now);
+    if let Some(p) = body.priority {
+        t.priority = p;
     }
-    if !body.status.is_finished() {
-        t.done_ms = None;
-    }
-    if body.status == crate::todos::Status::Reported {
-        t.reported_ms = Some(now);
+    if let Some(status) = body.status {
+        t.status = status;
+        if status.is_finished() && t.done_ms.is_none() {
+            t.done_ms = Some(now);
+        }
+        if !status.is_finished() {
+            t.done_ms = None;
+        }
+        if status == crate::todos::Status::Reported {
+            t.reported_ms = Some(now);
+        }
     }
     match crate::todos::todo_save(app.clone(), t) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
