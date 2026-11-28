@@ -150,6 +150,7 @@
   .ttext { flex: 1; min-width: 0; font-size: 14px; line-height: 1.45; color: rgba(255,255,255,.8);
            white-space: pre-wrap; word-break: break-word; padding-top: 3px; }
   .ttext a { color: #7dd3fc; }
+  .trow.sending { opacity: .5; }
   .trow.st-reported .ttext { color: rgba(255,255,255,.25); text-decoration: line-through; }
   .tside { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; padding-top: 3px; }
   .tdate { font-size: 10px; color: rgba(255,255,255,.4); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -613,7 +614,6 @@ const ICON = {
   flag: (on) => `<svg viewBox="0 0 24 24" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></svg>`,
 };
 const ORDER = ['todo', 'doing', 'testing', 'done', 'reported'];
-const MAX_DONE = 30;
 const normPath = (p) => (p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
 let todosOn = false, todosSig = '', todoPath = '', todoSid = '', doneOpen = false, todoList = [];
 const convCwd = {};   // session id -> project folder, learned from each conversation
@@ -629,7 +629,7 @@ function taskRow(t) {
   const back = t.status === 'reported' ? 'done' : (i > 0 ? ORDER[i - 1] : null);
   const fwd = t.status === 'reported' ? null : ORDER[i + 1] || null;
   const color = t.color ? ' c-' + esc(t.color) : '';
-  return `<div class="trow st-${esc(t.status)}">`
+  return `<div class="trow st-${esc(t.status)}${t.sending ? ' sending' : ''}">`
     + `<div class="arrows">`
     + `<button data-step="${back || ''}" data-id="${esc(t.id)}" ${back ? '' : 'disabled'} aria-label="${back ? 'Back to ' + STEP_LABEL[back] : 'First step'}">${ICON.up}</button>`
     + `<button data-step="${fwd || ''}" data-id="${esc(t.id)}" ${fwd ? '' : 'disabled'} aria-label="${fwd ? 'Next: ' + STEP_LABEL[fwd] : 'Last step'}">${ICON.down}</button>`
@@ -641,8 +641,16 @@ function taskRow(t) {
     + `</div></div>`;
 }
 
+// The open tasks are polled; the finished ones ("Done") are only fetched when
+// that section is unfolded, since a project can pile up hundreds of them.
+let doneList = null, doneCount = 0, doneLoading = false;
+// Writes in flight. Every change shows on screen at once and is sent behind;
+// polling waits until the server has them all, so a poll answered before a
+// write landed can't bring the old state back for a moment.
+let pending = 0;
+
 function renderTodos() {
-  const live = todoList.filter(t => t.status !== 'reported');
+  const live = todoList;
   $('tcount').textContent = live.length + ' open';
   let html = '';
   for (const s of STEPS) {
@@ -653,37 +661,96 @@ function renderTodos() {
     html += items.map(taskRow).join('');
   }
   if (!live.length) html += '<div class="empty">No open task for this project.</div>';
-  const done = todoList.filter(t => t.status === 'reported')
-    .sort((a, b) => (b.reported_ms || b.updated_ms) - (a.reported_ms || a.updated_ms)).slice(0, MAX_DONE);
-  if (done.length) {
-    html += `<button class="step" id="donetoggle">${doneOpen ? '▾' : '▸'} Done<span class="n">${done.length}</span></button>`;
-    if (doneOpen) html += done.map(taskRow).join('');
+  html += `<button class="step" id="donetoggle">${doneOpen ? '▾' : '▸'} Done<span class="n">${doneCount}</span></button>`;
+  if (doneOpen) {
+    if (!doneList) html += '<div class="empty">Loading…</div>';
+    else if (!doneList.length) html += '<div class="empty">Nothing finished yet.</div>';
+    else {
+      html += doneList.map(taskRow).join('');
+      if (doneCount > doneList.length) html += `<div class="empty">Latest ${doneList.length} of ${doneCount}.</div>`;
+    }
   }
   $('trows').innerHTML = html;
 }
 
+const todosUrl = (done) => '/api/todos?project=' + encodeURIComponent(todoPath) + (done ? '&done=1' : '');
+
 async function refreshTodos() {
-  if (!todosOn || !todoPath) return;
-  let data;
-  try { data = await api('/api/todos'); } catch (_) { return; }
-  const list = data.todos.filter(t => normPath(t.project_path) === normPath(todoPath));
-  const sig = JSON.stringify(list);
+  if (!todosOn || !todoPath || pending) return;
+  const path = todoPath;
+  let data, done = null;
+  try {
+    data = await api(todosUrl(false));
+    if (doneOpen) done = (await api(todosUrl(true))).todos;
+  } catch (_) { return; }
+  // Skip a reply that a newer change or another project made stale.
+  if (pending || path !== todoPath) return;
+  const sig = JSON.stringify([data.todos, data.done_count, done]);
   if (sig === todosSig) return;
-  todosSig = sig; todoList = list;
+  todosSig = sig; todoList = data.todos; doneCount = data.done_count || 0;
+  if (doneOpen) doneList = done;
   renderTodos();
 }
 
-async function updateTask(body) {
-  try { await api('/api/todo/status', body); todosSig = ''; refreshTodos(); }
-  catch (_) { toast('Change not saved.'); }
+async function loadDone() {
+  if (doneLoading) return;
+  doneLoading = true;
+  try { doneList = (await api(todosUrl(true))).todos; } catch (_) { toast("Couldn't load finished tasks."); }
+  doneLoading = false;
+  if (doneOpen) renderTodos();
+}
+
+// Send a change already shown on screen; on failure say so and reload the truth.
+async function send(path, body, failMsg, onFail) {
+  pending++;
+  let ok = true;
+  try { await api(path, body); } catch (_) { ok = false; }
+  pending--;
+  if (!ok) { toast(failMsg); if (onFail) onFail(); }
+  if (!pending) { todosSig = ''; refreshTodos(); }
+}
+
+const findTask = (id) => todoList.find(t => t.id === id) || (doneList || []).find(t => t.id === id);
+
+function moveTask(id, status) {
+  const t = findTask(id);
+  if (!t) return;
+  const was = t.status;
+  t.status = status; t.updated_ms = Date.now();
+  if (status === 'reported' && was !== 'reported') {
+    todoList = todoList.filter(x => x.id !== id);
+    if (doneList) doneList.unshift(t);
+    doneCount++;
+  } else if (was === 'reported' && status !== 'reported') {
+    if (doneList) doneList = doneList.filter(x => x.id !== id);
+    todoList.push(t);
+    doneCount = Math.max(0, doneCount - 1);
+  }
+  renderTodos();
+  send('/api/todo/status', { id, status }, 'Change not saved.');
 }
 
 $('trows').addEventListener('click', (e) => {
-  if (e.target.closest('#donetoggle')) { doneOpen = !doneOpen; renderTodos(); return; }
+  if (e.target.closest('#donetoggle')) {
+    doneOpen = !doneOpen;
+    if (!doneOpen) doneList = null;
+    renderTodos();
+    if (doneOpen) loadDone();
+    return;
+  }
+  const row = e.target.closest('.trow');
+  if (row && row.classList.contains('sending')) return;   // not on the server yet
   const step = e.target.closest('button[data-step]');
-  if (step && step.dataset.step) { updateTask({ id: step.dataset.id, status: step.dataset.step }); return; }
+  if (step && step.dataset.step) { moveTask(step.dataset.id, step.dataset.step); return; }
   const flag = e.target.closest('button[data-flag]');
-  if (flag) { updateTask({ id: flag.dataset.id, priority: flag.dataset.flag === '1' }); return; }
+  if (flag) {
+    const t = findTask(flag.dataset.id);
+    if (!t) return;
+    t.priority = flag.dataset.flag === '1';
+    renderTodos();
+    send('/api/todo/status', { id: t.id, priority: t.priority }, 'Change not saved.');
+    return;
+  }
   const ed = e.target.closest('[data-edit]');
   if (ed && !e.target.closest('a')) openEdit(ed.dataset.edit);
 });
@@ -693,7 +760,7 @@ $('trows').addEventListener('click', (e) => {
 let editId = '';
 function growArea(el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight + 2, innerHeight * 0.4) + 'px'; }
 function openEdit(id) {
-  const t = todoList.find(x => x.id === id);
+  const t = findTask(id);
   if (!t) return;
   editId = id; resetDel(); $('etext').value = t.text; $('esheet').classList.remove('hidden');
   growArea($('etext')); $('etext').focus();
@@ -701,39 +768,47 @@ function openEdit(id) {
 function closeEdit() { editId = ''; $('esheet').classList.add('hidden'); resetDel(); }
 // Delete asks once: first tap arms the button, second tap deletes.
 function resetDel() { $('edel').classList.remove('sure'); $('edel').textContent = 'Delete'; }
-$('edel').addEventListener('click', async () => {
-  if (!editId) return;
+$('edel').addEventListener('click', () => {
+  const id = editId;
+  if (!id) return;
   if (!$('edel').classList.contains('sure')) { $('edel').classList.add('sure'); $('edel').textContent = 'Delete for good?'; return; }
-  $('edel').disabled = true;
-  try { await api('/api/todo/delete', { id: editId }); closeEdit(); todosSig = ''; refreshTodos(); }
-  catch (_) { toast('Task not deleted.'); }
-  $('edel').disabled = false;
+  const t = findTask(id);
+  if (t && t.status === 'reported') doneCount = Math.max(0, doneCount - 1);
+  todoList = todoList.filter(x => x.id !== id);
+  if (doneList) doneList = doneList.filter(x => x.id !== id);
+  closeEdit(); renderTodos();
+  send('/api/todo/delete', { id }, 'Task not deleted.');
 });
 $('etext').addEventListener('input', () => growArea($('etext')));
 $('ecancel').addEventListener('click', closeEdit);
 $('esheet').addEventListener('click', (e) => { if (e.target === $('esheet')) closeEdit(); });
-$('esave').addEventListener('click', async () => {
+$('esave').addEventListener('click', () => {
   const text = $('etext').value.trim();
-  if (!text || !editId) return;
-  $('esave').disabled = true;
-  try { await api('/api/todo/status', { id: editId, text }); closeEdit(); todosSig = ''; refreshTodos(); }
-  catch (_) { toast('Change not saved.'); }
-  $('esave').disabled = false;
+  const t = findTask(editId);
+  if (!text || !t) return;
+  t.text = text;
+  closeEdit(); renderTodos();
+  send('/api/todo/status', { id: t.id, text }, 'Change not saved.');
 });
-$('tsave').addEventListener('click', async () => {
+$('tsave').addEventListener('click', () => {
   const text = $('ttext').value.trim();
   if (!text || !todoPath) return;
-  $('tsave').disabled = true;
-  try { await api('/api/todo/add', { project_path: todoPath, text }); $('ttext').value = ''; growArea($('ttext')); todosSig = ''; refreshTodos(); }
-  catch (_) { toast('Task not added.'); }
-  $('tsave').disabled = false;
+  const now = Date.now();
+  // Shown at once, greyed until the server has it.
+  todoList.push({ id: 'sending-' + now, text, status: 'todo', priority: false, color: null,
+                  created_ms: now, updated_ms: now, order: -Math.floor(now / 1000), sending: true });
+  $('ttext').value = ''; growArea($('ttext'));
+  renderTodos();
+  send('/api/todo/add', { project_path: todoPath, text }, 'Task not added.', () => {
+    if (!$('ttext').value.trim()) { $('ttext').value = text; growArea($('ttext')); }   // give the text back
+  });
 });
 $('ttext').addEventListener('input', () => growArea($('ttext')));
 $('ctasks').addEventListener('click', () => { if (current) location.hash = '#t/' + current; });
 $('tback').addEventListener('click', () => { location.hash = todoSid ? '#c/' + todoSid : ''; });
 
 async function openTodos(sid) {
-  todosOn = true; todoSid = sid; todosSig = ''; doneOpen = false;
+  todosOn = true; todoSid = sid; todosSig = ''; doneOpen = false; doneList = null; doneCount = 0; todoList = [];
   $('list').classList.add('hidden'); $('conv').classList.add('hidden');
   $('todos').classList.remove('hidden');
   $('trows').innerHTML = '<div class="empty">Loading…</div>';

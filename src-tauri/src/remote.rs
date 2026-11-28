@@ -668,11 +668,49 @@ fn now_ms() -> u64 {
 
 /// Every task except the "reported" (fully done) ones, newest order first
 /// within each project; the page groups them.
-async fn todos_list(headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+struct TodosQuery {
+    /// Only this project's tasks.
+    #[serde(default)]
+    project: Option<String>,
+    /// With `project`: send the finished ("Done") tasks instead of the open ones.
+    #[serde(default)]
+    done: Option<u8>,
+}
+
+/// Same folder written with / or \, any case, trailing slash or not.
+fn same_folder(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    n(a) == n(b)
+}
+
+/// How many finished tasks the phone gets when it opens "Done".
+const DONE_LIMIT: usize = 50;
+
+async fn todos_list(headers: HeaderMap, Query(q): Query<TodosQuery>) -> Response {
     if let Err(r) = guard(&headers, true, false) {
         return r;
     }
     let Some(app) = APP.get() else { return plain(StatusCode::SERVICE_UNAVAILABLE, "Not ready") };
+    if let Some(project) = q.project.as_deref() {
+        // One project, light enough to poll every few seconds: the open tasks
+        // plus a count of the finished ones, or the latest finished ones when
+        // the phone unfolds "Done".
+        let list = match crate::todos::todos_get_all(app.clone()) {
+            Ok(l) => l,
+            Err(e) => return plain(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        };
+        let mine = list.into_iter().filter(|t| same_folder(&t.project_path, project));
+        let (mut done, open): (Vec<_>, Vec<_>) =
+            mine.partition(|t| t.status == crate::todos::Status::Reported);
+        let done_count = done.len();
+        if q.done == Some(1) {
+            done.sort_by(|a, b| b.reported_ms.unwrap_or(b.updated_ms).cmp(&a.reported_ms.unwrap_or(a.updated_ms)));
+            done.truncate(DONE_LIMIT);
+            return Json(json!({ "todos": done, "done_count": done_count })).into_response();
+        }
+        return Json(json!({ "todos": open, "done_count": done_count })).into_response();
+    }
     match crate::todos::todos_get_all(app.clone()) {
         Ok(mut list) => {
             // Reported tasks are the archive: the phone shows them folded
