@@ -47,6 +47,7 @@ const LOCK_SECS: u64 = 60;
 const TAIL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ITEMS: usize = 120;
 const MAX_MESSAGE_BYTES: usize = 100_000;
+const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 
 const APP_HTML: &str = include_str!("../remote_ui/app.html");
 const LOGIN_HTML: &str = include_str!("../remote_ui/login.html");
@@ -958,6 +959,40 @@ async fn key(headers: HeaderMap, UrlPath(sid): UrlPath<String>, Json(body): Json
     Json(json!({ "ok": true })).into_response()
 }
 
+/// The kind of picture `bytes` hold, judged by their first bytes (never by
+/// what the phone claims): only real images are written to disk.
+fn image_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// A photo from the phone, saved where the PC keeps pasted screenshots. The
+/// page then puts the returned path in the message, and Claude opens the
+/// file the same way it does a screenshot pasted on the PC.
+async fn image(headers: HeaderMap, bytes: axum::body::Bytes) -> Response {
+    if let Err(r) = guard(&headers, true, true) {
+        return r;
+    }
+    let Some(ext) = image_ext(&bytes) else {
+        return plain(StatusCode::BAD_REQUEST, "Not an image");
+    };
+    let dir = std::env::temp_dir().join("equilibrium-clipboard");
+    let path = dir.join(format!("phone-{}.{}", uuid::Uuid::new_v4(), ext));
+    if fs::create_dir_all(&dir).and_then(|_| fs::write(&path, &bytes)).is_err() {
+        return plain(StatusCode::INTERNAL_SERVER_ERROR, "Could not save the image");
+    }
+    Json(json!({ "path": path.to_string_lossy() })).into_response()
+}
+
 /// Ask the PC to bring a conversation up (it only starts when its tab is shown).
 async fn wake(headers: HeaderMap, UrlPath(sid): UrlPath<String>) -> Response {
     if let Err(r) = guard(&headers, true, true) {
@@ -1053,6 +1088,8 @@ fn router() -> Router {
         .route("/api/send/:sid", post(send))
         .route("/api/key/:sid", post(key))
         .route("/api/wake/:sid", post(wake))
+        // Phone photos: the page shrinks them first, but a raw one can be big.
+        .route("/api/image", post(image).layer(axum::extract::DefaultBodyLimit::max(MAX_IMAGE_BYTES)))
 }
 
 // ── Startup ─────────────────────────────────────────────────────────────────

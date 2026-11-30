@@ -150,6 +150,8 @@
   .send { width: 44px; height: 44px; border-radius: 50%; background: var(--green); color: #04130d; font-size: 20px;
           font-weight: 700; flex-shrink: 0; }
   .send:disabled { opacity: .35; }
+  .attach { width: 44px; height: 44px; border-radius: 50%; background: var(--panel); font-size: 19px; flex-shrink: 0; }
+  .attach:disabled { opacity: .45; }
   .tadd { display: flex; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); align-items: center; }
   .tadd select, .tadd input, .tadd textarea, .sheet textarea { background: #14171C; color: var(--txt); border: 1px solid #242A33;
     border-radius: 9px; padding: 10px 11px; font-size: 15px; outline: none; }
@@ -249,6 +251,8 @@
     <button id="stop" class="stop" data-k="esc">■ Stop</button>
   </div>
   <div class="compose">
+    <button id="photo" class="attach" aria-label="Add a photo">📷</button>
+    <input id="photofile" type="file" accept="image/*" multiple hidden>
     <textarea id="box" rows="2" placeholder="Type or dictate a message…"></textarea>
     <button id="send" class="send" aria-label="Send">↑</button>
   </div>
@@ -693,6 +697,58 @@ $('wake').addEventListener('click', () => { if (current) wakeConv(current); });
 const box = $('box');
 function grow() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, innerHeight * 0.34) + 'px'; }
 box.addEventListener('input', () => { grow(); if (current) saveDraft(current, box.value); });
+
+// ── Photos ──────────────────────────────────────────────────────────────────
+// The photo is saved on the machine and its path goes into the message, the
+// way a screenshot pasted on the PC does: Claude opens the file itself.
+// Phone photos are shrunk first (long side 2000 px, JPEG): quicker to send,
+// and Claude scales big pictures down anyway.
+async function shrink(file) {
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close && bmp.close();
+    const out = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    return out && out.size < file.size ? out : file;
+  } catch (_) { return file; } // a format the browser can't draw: send as is
+}
+async function uploadPhoto(file) {
+  const blob = await shrink(file);
+  const r = await fetch('/api/image', {
+    method: 'POST', cache: 'no-store',
+    headers: { 'X-Equilibrium': '1', 'Content-Type': blob.type || 'application/octet-stream' },
+    body: blob,
+  });
+  if (r.status === 401) { location.reload(); throw new Error('login'); }
+  if (!r.ok) throw new Error(await r.text().catch(() => ''));
+  return (await r.json()).path;
+}
+$('photo').addEventListener('click', () => $('photofile').click());
+$('photofile').addEventListener('change', async (ev) => {
+  const files = Array.from(ev.target.files || []);
+  ev.target.value = '';
+  if (!files.length) return;
+  const id = current;
+  $('photo').disabled = true;
+  toast(files.length > 1 ? `Sending ${files.length} photos…` : 'Sending the photo…');
+  let added = 0;
+  for (const f of files) {
+    try {
+      const path = await uploadPhoto(f);
+      if (id !== current) break; // the user left the conversation meanwhile
+      box.value = (box.value && !/\s$/.test(box.value) ? box.value + ' ' : box.value) + path + ' ';
+      added++;
+    } catch (_) {}
+  }
+  $('photo').disabled = false;
+  if (current) saveDraft(current, box.value);
+  grow();
+  toast(added === files.length ? (added > 1 ? 'Photos added to the message.' : 'Photo added to the message.')
+                               : `${files.length - added} photo(s) couldn't be sent.`);
+});
 
 let sending = false;
 $('send').addEventListener('click', async () => {
