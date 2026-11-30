@@ -142,16 +142,24 @@
   .keys .stop { color: #fca5a5; margin-left: auto; }
   .compose { border-top: 1px solid var(--line); padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
              display: flex; gap: 8px; align-items: flex-end; }
-  .compose textarea { flex: 1; background: var(--box); border: 1px solid rgba(255,255,255,.35); border-radius: 14px;
+  .compose textarea { flex: 1; min-width: 0; background: var(--box); border: 1px solid rgba(255,255,255,.35); border-radius: 14px;
                       padding: 10px 12px; font: inherit; font-size: 16px; line-height: 1.35; color: #fff; outline: none;
-                      resize: none; max-height: 34dvh; }
+                      resize: none; max-height: 34dvh; min-height: 92px; /* as tall as the two buttons */ }
   .compose textarea:focus { border-color: rgba(255,255,255,.8); }
   .compose textarea:disabled { opacity: .4; }
   .send { width: 44px; height: 44px; border-radius: 50%; background: var(--green); color: #04130d; font-size: 20px;
           font-weight: 700; flex-shrink: 0; }
   .send:disabled { opacity: .35; }
-  .attach { width: 44px; height: 44px; border-radius: 50%; background: var(--panel); font-size: 19px; flex-shrink: 0; }
-  .attach:disabled { opacity: .45; }
+  /* Message buttons: one column on the right, same line-icon family. */
+  .cbtns { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
+  .cbtn { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+          background: transparent; border: 1.5px solid rgba(255,255,255,.28); color: var(--txt); }
+  .cbtn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7;
+              stroke-linecap: round; stroke-linejoin: round; }
+  .cbtn:active { background: rgba(255,255,255,.08); }
+  .cbtn:disabled { opacity: .35; }
+  .csend { border-color: var(--green); color: var(--green); }
+  .csend:active { background: rgba(16,185,129,.15); }
   .tadd { display: flex; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); align-items: center; }
   .tadd select, .tadd input, .tadd textarea, .sheet textarea { background: #14171C; color: var(--txt); border: 1px solid #242A33;
     border-radius: 9px; padding: 10px 11px; font-size: 15px; outline: none; }
@@ -251,10 +259,16 @@
     <button id="stop" class="stop" data-k="esc">■ Stop</button>
   </div>
   <div class="compose">
-    <button id="photo" class="attach" aria-label="Add a photo">📷</button>
     <input id="photofile" type="file" accept="image/*" multiple hidden>
     <textarea id="box" rows="2" placeholder="Type or dictate a message…"></textarea>
-    <button id="send" class="send" aria-label="Send">↑</button>
+    <div class="cbtns">
+      <button id="photo" class="cbtn attach" aria-label="Add a photo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.3l1.4-2h5.6l1.4 2h2.3A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.3"/></svg>
+      </button>
+      <button id="send" class="cbtn csend" aria-label="Send">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="1.8"/><path d="m4 7 8 6.2L20 7"/></svg>
+      </button>
+    </div>
   </div>
     <div id="tpanel" class="tpanel" aria-hidden="true">
       <div class="thead"><span class="h">Todo</span><span class="grow"></span><span class="pill" id="tcount"></span></div>
