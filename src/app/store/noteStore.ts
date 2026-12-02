@@ -1,6 +1,18 @@
 import { create } from 'zustand';
 import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { emit, listen } from '@tauri-apps/api/event';
+import { windowLabel } from '@/lib/appWindow';
+
+// Several app windows (Ctrl+N) show the same notes: each saved note is
+// announced, and the other windows take it unless they hold an unsaved edit
+// of their own for that note.
+const NOTE_SAVED_EVENT = 'eq-note-saved';
+async function saveAndAnnounce(note: Note): Promise<void> {
+  await invoke('note_save', { note });
+  emit(NOTE_SAVED_EVENT, { from: windowLabel(), note }).catch(() => {});
+}
+let listening = false;
 
 // One free-form note per project. Field names mirror the Rust struct
 // (src-tauri/src/notes.rs) so serde round-trips without per-field renames.
@@ -44,6 +56,16 @@ export const useNoteStore = create<NoteState>((set, get) => ({
       const map: Record<string, Note> = {};
       for (const n of list) map[n.project_path] = n;
       set({ notes: map, loaded: true });
+      if (!listening) {
+        listening = true;
+        void listen<{ from: string; note: Note }>(NOTE_SAVED_EVENT, (event) => {
+          const { from, note } = event.payload;
+          if (from === windowLabel() || timers.has(note.project_path)) return;
+          const mine = get().notes[note.project_path];
+          if (mine && mine.updated_ms > note.updated_ms) return;
+          set({ notes: { ...get().notes, [note.project_path]: note } });
+        });
+      }
     } catch (e) {
       console.error('[noteStore] load failed:', e);
       set({ loaded: true });
@@ -67,7 +89,7 @@ export const useNoteStore = create<NoteState>((set, get) => ({
         // snapshot would undo those keystrokes on the next load.
         const current = get().notes[projectPath];
         if (!current) return;
-        void invoke('note_save', { note: current }).catch((e) =>
+        void saveAndAnnounce(current).catch((e) =>
           console.error('[noteStore] save failed:', e)
         );
       }, WRITE_DELAY_MS)
@@ -81,7 +103,7 @@ export const useNoteStore = create<NoteState>((set, get) => ({
     const current = get().notes[projectPath];
     if (!current) return;
     try {
-      await invoke('note_save', { note: current });
+      await saveAndAnnounce(current);
     } catch (e) {
       console.error('[noteStore] flush failed:', e);
     }

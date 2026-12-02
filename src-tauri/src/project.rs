@@ -191,9 +191,20 @@ pub async fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), 
 // origin (hence an empty localStorage) on every launch, so restore silently
 // never worked in installed builds. A file in the app-data dir is
 // origin-independent and survives everything.
+const SESSION_FILE: &str = if cfg!(debug_assertions) {
+    "workspace_session.dev.json"
+} else {
+    "workspace_session.json"
+};
+
 #[tauri::command]
 pub fn session_load(app: AppHandle) -> Result<Option<String>, String> {
-    let path = config_file(&app, "workspace_session.json")?;
+    // One list for every window: extra windows (Ctrl+N) start from the main
+    // window's, then follow it live (workspaceSync.ts). Only the main saves.
+    let path = config_file(&app, SESSION_FILE)?;
+    // A `tauri dev` build keeps its own list, starting empty: sharing one
+    // file let a test run replace the real open tabs, and reopening the same
+    // conversations would put two Claudes on each.
     match fs::read_to_string(path) {
         Ok(s) if !s.trim().is_empty() => Ok(Some(s)),
         _ => Ok(None),
@@ -202,7 +213,7 @@ pub fn session_load(app: AppHandle) -> Result<Option<String>, String> {
 
 #[tauri::command]
 pub fn session_save(app: AppHandle, value: String) -> Result<(), String> {
-    let path = config_file(&app, "workspace_session.json")?;
+    let path = config_file(&app, SESSION_FILE)?;
     fs::write(path, value).map_err(|e| e.to_string())
 }
 

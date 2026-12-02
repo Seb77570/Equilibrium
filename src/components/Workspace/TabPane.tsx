@@ -4,6 +4,7 @@ import { useWorkspaceStore, Workspace, TabColor } from '@/app/store/workspaceSto
 import { X, Plus, Terminal, Globe, Sparkles, LayoutDashboard } from 'lucide-react';
 import { tabZone, ZONE_ORDER, TabZone } from '@/lib/tabZones';
 import TerminalTab from '../Terminal/TerminalTab';
+import { useTabOwners, heldElsewhere, takeOver, windowName, HATCH_STYLE } from '@/lib/appWindow';
 import BrowserTab from '../Browser/BrowserTab';
 import AiDashboard from './AiDashboard';
 
@@ -80,6 +81,8 @@ type DropZone = 'left' | 'right' | 'top' | 'bottom' | 'center' | null;
 let draggingTab: { id: string; zone: TabZone; paneId: string } | null = null;
 
 export default function TabPane({ paneId, tabIds, activeTabId, workspaceId, metadata }: TabPaneProps) {
+  // Re-render when a tab moves between windows.
+  const tabOwners = useTabOwners();
   const allTabs = useWorkspaceStore(s => s.workspaces.find(w => w.id === workspaceId)?.allTabs ?? {});
   const fullscreenPaneId = useWorkspaceStore(s => s.workspaces.find(w => w.id === workspaceId)?.fullscreenPaneId ?? null);
   const setActiveTab = useWorkspaceStore(s => s.setActiveTab);
@@ -518,7 +521,25 @@ export default function TabPane({ paneId, tabIds, activeTabId, workspaceId, meta
             so they restore cleanly on remount — only the active one is rendered.
             key={id} keeps a distinct instance per tab id (no ref carryover). */}
         {activeTab && activeTab.type === 'terminal' && (
-          <TerminalTab key={activeTab.id} id={activeTab.id} shell={activeTab.shell} cwd={activeTab.cwd} initialCommand={activeTab.initialCommand} agentSessionId={activeTab.agentSessionId} />
+          heldElsewhere(activeTab.id, tabOwners) ? (
+            // Live in another window: hatched here, one click (and a
+            // confirmation) brings it over. The terminal itself never stops.
+            <div className="absolute inset-0 flex items-center justify-center" style={HATCH_STYLE}>
+              <div className="flex flex-col items-center gap-3 rounded-lg bg-[#0f1016]/90 border border-white/10 px-6 py-5 text-center">
+                <div className="text-sm text-white/70">
+                  Active in {windowName(heldElsewhere(activeTab.id, tabOwners)!)}
+                </div>
+                <button
+                  onClick={() => void takeOver(activeTab.id, activeTab.title)}
+                  className="px-3 py-1.5 rounded-md border border-white/20 text-xs font-semibold text-white/80 hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  Use it here
+                </button>
+              </div>
+            </div>
+          ) : (
+            <TerminalTab key={activeTab.id} id={activeTab.id} shell={activeTab.shell} cwd={activeTab.cwd} initialCommand={activeTab.initialCommand} agentSessionId={activeTab.agentSessionId} />
+          )
         )}
 
         {activeTab && activeTab.type === 'ai-dashboard' && (

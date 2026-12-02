@@ -180,3 +180,12 @@ body {
 /* execCommand emits `<span style="font-size: …">`; keep the line box from
    collapsing around an enlarged run. */
 .note-body span { line-height: inherit; }
+
+/* The same working ring drawn INSIDE a terminal pane while its Claude works
+   (TerminalTab): inset, since the pane fills its box edge to edge. */
+.ai-ring-pane {
+  outline-offset: -2px;
+}
+.ai-ring-pane::before {
+  inset: 0;
+}

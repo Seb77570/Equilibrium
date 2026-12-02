@@ -6,6 +6,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { ProjectAlias, PROJECTS_CHANGED, aliasKind, aliasTarget, baseName, openAlias } from '@/lib/aliases';
 import AliasIcon from './AliasIcon';
 import { useTimeStore, entryDurationMs, formatMinutes, useNow } from "@/app/store/timeStore";
+import { isMainWindow } from "@/lib/appWindow";
 import { DateTimeFlipField } from './DateTimeFlip';
 import { flashClick } from '@/lib/clickFlash';
 
@@ -283,7 +284,7 @@ export default function ProjectCard({ name, project_type, description, port, pat
               </button>
             </Tooltip>
 
-            <ChronoToggle projectPath={path} />
+            {isMainWindow() && <ChronoToggle projectPath={path} />}
 
             {dragHandleProps && (
               <Tooltip text="Drag to reorder">

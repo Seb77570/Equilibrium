@@ -418,7 +418,14 @@ export function sortTodos(todos: Todo[], mode: SortMode = 'manual'): Todo[] {
     const bb = band(b);
     if (ba !== bb) return ba - bb;
     if (ba === 2) return (b.reported_ms ?? b.done_ms ?? 0) - (a.reported_ms ?? a.done_ms ?? 0);
-    if (ba === 1) return (b.done_ms ?? 0) - (a.done_ms ?? 0);
+    if (ba === 1) {
+      // "To report" keeps the same colour order as the other steps, newest
+      // first inside each colour.
+      const ca = colorRank(a);
+      const cb = colorRank(b);
+      if (ca !== cb) return ca - cb;
+      return (b.done_ms ?? 0) - (a.done_ms ?? 0);
+    }
     if (mode === 'created') return b.created_ms - a.created_ms;
     if (mode === 'updated') return b.updated_ms - a.updated_ms;
     // Manual order: colour groups first (uncoloured on top), then the priority

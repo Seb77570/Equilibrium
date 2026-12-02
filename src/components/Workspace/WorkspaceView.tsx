@@ -16,6 +16,14 @@ const PANEL_ORDER: PanelKind[] = ['files', 'todo', 'notes'];
 const PANEL_DEFAULT: Record<PanelKind, number> = { files: 288, todo: 288, notes: 460 };
 const PANEL_MIN = 220;
 const TERMINAL_MIN = 320;
+// Stacked panels share the column's height by weight; the line between two
+// of them is dragged to move height from one to the other. Remembered on
+// this machine only (a convenience, nothing to lose).
+const PANEL_HEIGHT_MIN = 80;
+const HEIGHTS_KEY = 'eq.panelHeights';
+function loadHeights(): Partial<Record<PanelKind, number>> {
+  try { return JSON.parse(localStorage.getItem(HEIGHTS_KEY) || '{}') || {}; } catch { return {}; }
+}
 
 // Toggle button look: lit in the brand colour while its panel is open, so the
 // buttons double as a "what's open" indicator.
@@ -75,6 +83,41 @@ export default function WorkspaceView() {
       shown.forEach((k) => setPanelWidth(k, width));
     }
     setResize(null);
+  };
+
+  // ── Height split between stacked panels ────────────────────────────────
+  const [heights, setHeights] = useState<Partial<Record<PanelKind, number>>>(() =>
+    typeof window === 'undefined' ? {} : loadHeights()
+  );
+  const weight = (k: PanelKind) => (heights[k] && heights[k]! > 0 ? heights[k]! : 1);
+  const panelRefs = useRef<Partial<Record<PanelKind, HTMLDivElement | null>>>({});
+  const [hDrag, setHDrag] = useState<{ a: PanelKind; b: PanelKind; y: number; ha: number; hb: number; wa: number; wb: number } | null>(null);
+  const saveHeights = (h: Partial<Record<PanelKind, number>>) => {
+    try { localStorage.setItem(HEIGHTS_KEY, JSON.stringify(h)); } catch { /* not kept, fine */ }
+  };
+  const startHDrag = (e: React.PointerEvent<HTMLDivElement>, a: PanelKind, b: PanelKind) => {
+    const ea = panelRefs.current[a], eb = panelRefs.current[b];
+    if (e.button !== 0 || !ea || !eb) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setHDrag({ a, b, y: e.clientY, ha: ea.offsetHeight, hb: eb.offsetHeight, wa: weight(a), wb: weight(b) });
+  };
+  const moveHDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!hDrag) return;
+    const { a, b, y, ha, hb, wa, wb } = hDrag;
+    const total = ha + hb;
+    if (total <= 2 * PANEL_HEIGHT_MIN) return;
+    const na = Math.min(total - PANEL_HEIGHT_MIN, Math.max(PANEL_HEIGHT_MIN, ha + (e.clientY - y)));
+    // Keep the pair's combined weight, split in proportion to the new heights.
+    const sum = wa + wb;
+    setHeights((h) => ({ ...h, [a]: (sum * na) / total, [b]: (sum * (total - na)) / total }));
+  };
+  const endHDrag = () => {
+    if (hDrag) setHeights((h) => { saveHeights(h); return h; });
+    setHDrag(null);
+  };
+  const resetHeights = (a: PanelKind, b: PanelKind) => {
+    setHeights((h) => { const n = { ...h, [a]: 1, [b]: 1 }; saveHeights(n); return n; });
   };
 
   // Drives the badge on the to-do button: how much is still open here.
@@ -183,8 +226,26 @@ export default function WorkspaceView() {
               so the panels start below them rather than under them. */}
           <div className="h-9 shrink-0 bg-[#16161a] border-l border-b border-white/10 border-b-white/5" />
           {shown.map((k, i) => (
-            // Stacked panels share the height equally.
-            <div key={k} className={`flex-1 min-h-0 flex ${i > 0 ? 'border-t border-white/10' : ''}`}>
+            // Stacked panels share the height by weight (equal until dragged).
+            <div
+              key={k}
+              ref={(el) => { panelRefs.current[k] = el; }}
+              className={`relative min-h-0 flex ${i > 0 ? 'border-t border-white/10' : ''}`}
+              style={{ flex: `${weight(k)} 1 0px`, minHeight: PANEL_HEIGHT_MIN }}
+            >
+              {i > 0 && (
+                // The line above this panel: drag to share the height with the
+                // one above, double-click to split them evenly again.
+                <div
+                  onPointerDown={(e) => startHDrag(e, shown[i - 1], k)}
+                  onPointerMove={moveHDrag}
+                  onPointerUp={endHDrag}
+                  onPointerCancel={endHDrag}
+                  onDoubleClick={() => resetHeights(shown[i - 1], k)}
+                  title="Drag to resize · double-click: equal sizes"
+                  className={`absolute left-0 right-0 -top-[4px] h-[7px] z-20 cursor-row-resize touch-none transition-colors ${hDrag?.b === k ? 'bg-brand/40' : 'hover:bg-brand/40'}`}
+                />
+              )}
               {k === 'files' && <FileExplorer projectPath={path} onClose={() => closePanel('files')} />}
               {k === 'todo' && (
                 <WorkspaceTodo projectPath={path} workspaceId={activeWorkspace.id} onClose={() => closePanel('todo')} />

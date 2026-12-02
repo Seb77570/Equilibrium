@@ -25,7 +25,7 @@ import {
   TodoColor,
   TodoStatus,
 } from '@/app/store/todoStore';
-import { STATUS_STEPS, STEP_HEADING, StepArrows, statusAccent } from '../todoStatus';
+import { STATUS_STEPS, STEP_HEADING, StepArrows, statusAccent, useFoldedSteps } from '../todoStatus';
 import { useFlipMove } from '../useFlipMove';
 import { todoTextClass, TodoColorMenu } from '../todoColors';
 
@@ -73,6 +73,8 @@ export default function WorkspaceTodo({
   // right now. Only the reported archive stays behind the ✓ toggle.
   const byStatus = (status: TodoStatus) => mine.filter((t) => t.status === status);
   const reported = byStatus('reported');
+  const folded = useFoldedSteps((s) => s.folded);
+  const toggleFold = useFoldedSteps((s) => s.toggle);
 
   const projectName = projectPath.split(/[\\/]/).filter(Boolean).pop() ?? 'Project';
 
@@ -153,16 +155,22 @@ export default function WorkspaceTodo({
         {STATUS_STEPS.map((status) => {
             const list = byStatus(status);
             const accent = statusAccent(status);
+            const isFolded = folded.includes(status);
             return (
               <div key={status} className="pb-1">
                 <div
-                  className={`flex items-center gap-1.5 px-3 pt-2 pb-1 text-[9px] uppercase tracking-[0.18em] font-bold ${STEP_HEADING}`}
+                  onClick={() => toggleFold(status)}
+                  title={isFolded ? 'Show' : 'Hide'}
+                  className={`group/step flex items-center gap-1.5 px-3 pt-2 pb-1 text-[9px] uppercase tracking-[0.18em] font-bold cursor-pointer select-none ${STEP_HEADING}`}
                 >
                   {accent.icon}
                   {STATUS_LABEL[status]}
                   {list.length > 0 && <span className="text-white/25 tabular-nums">{list.length}</span>}
+                  <span className={`text-white/30 transition-opacity ${isFolded ? '' : 'opacity-0 group-hover/step:opacity-100'}`}>
+                    {isFolded ? <ChevronRight size={10} /> : <ChevronDown size={10} />}
+                  </span>
                 </div>
-                {list.length === 0 ? (
+                {isFolded ? null : list.length === 0 ? (
                   <div className="px-3 pb-1 text-[10px] text-white/15 italic">—</div>
                 ) : (
                   <DndContext
@@ -216,10 +224,10 @@ export default function WorkspaceTodo({
   );
 }
 
-// When a task was added, as "14:32 - 1st Feb 26": 24-hour time, then ordinal
-// day, short month, two-digit year. Always a real date — unlike the To Do tab's compact stamp, which turns
+// When a task was added, as "14:32" over "1st Feb 26": 24-hour time, then
+// ordinal day, short month, two-digit year (two lines, to spare width). Always a real date — unlike the To Do tab's compact stamp, which turns
 // into a bare time or a weekday for recent tasks.
-function formatAddedDate(ms: number): string {
+function formatAddedDate(ms: number): { time: string; date: string } {
   const d = new Date(ms);
   const day = d.getDate();
   const teen = day % 100 >= 11 && day % 100 <= 13;
@@ -228,7 +236,7 @@ function formatAddedDate(ms: number): string {
   const yy = String(d.getFullYear() % 100).padStart(2, '0');
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm} - ${day}${suffix} ${month} ${yy}`;
+  return { time: `${hh}:${mm}`, date: `${day}${suffix} ${month} ${yy}` };
 }
 
 type PanelRowProps = {
@@ -339,12 +347,13 @@ function PanelRow({
           underneath rather than beside it — the text keeps the width. */}
       <div className="shrink-0 flex flex-col items-end gap-1 mt-[2px]">
         {/* When the task was added — for information, deliberately quiet.
-            Shown as "14:32 - 1st Feb 26"; the tooltip gives the full date. */}
+            Time over date; the tooltip gives the full date. */}
         <span
-          className="shrink-0 text-[9px] tabular-nums text-white/50"
+          className="shrink-0 flex flex-col items-end text-[9px] leading-[11px] tabular-nums text-white/50"
           title={`Added ${new Date(todo.created_ms).toLocaleString()}`}
         >
-          {formatAddedDate(todo.created_ms)}
+          <span>{formatAddedDate(todo.created_ms).time}</span>
+          <span>{formatAddedDate(todo.created_ms).date}</span>
         </span>
         <div className="flex items-center gap-1.5">
           <button

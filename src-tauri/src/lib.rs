@@ -9,6 +9,8 @@ mod ports;
 mod desktop;
 mod remote;
 mod quota;
+mod app_windows;
+mod data_backup;
 
 #[cfg(not(debug_assertions))]
 mod static_server;
@@ -31,7 +33,7 @@ fn greet(name: &str) -> String {
 // accelerator. If a real issue surfaces (e.g. need the zoom shortcuts back),
 // remove the call in setup(); this function has no other reachable callers.
 #[cfg(target_os = "windows")]
-fn disable_webview2_browser_accelerators(window: &tauri::WebviewWindow) {
+pub(crate) fn disable_webview2_browser_accelerators(window: &tauri::WebviewWindow) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
     use windows::core::Interface;
 
@@ -129,7 +131,10 @@ pub fn run() {
             remote::remote_screen,
             remote::remote_status,
             remote::remote_configure,
-            quota::claude_quota_read
+            quota::claude_quota_read,
+            app_windows::open_new_window,
+            app_windows::claim_tabs,
+            app_windows::tab_owners
         ])
         .setup(|app| {
             // Pasted screenshots older than a week: off the main thread.
@@ -159,6 +164,7 @@ pub fn run() {
                 let app_handle = app.handle().clone();
                 match static_server::start(&app_handle) {
                     Ok(port) => {
+                        let _ = app_windows::UI_URL.set(format!("http://localhost:{port}/"));
                         if let Some(webview) = app.get_webview_window("main") {
                             let url = format!("http://localhost:{port}/");
                             match tauri::Url::parse(&url) {
@@ -175,7 +181,22 @@ pub fn run() {
                 }
             }
 
+            // A daily copy of the data, outside the data folder.
+            data_backup::start(app.handle());
+
+            // The extra windows (Ctrl+N) open at the last quit come back.
+            app_windows::restore_windows(app.handle());
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            match event {
+                tauri::WindowEvent::Destroyed => app_windows::on_destroyed(window.app_handle(), window.label()),
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    app_windows::on_moved(window.app_handle(), window.label())
+                }
+                _ => {}
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -3,8 +3,9 @@ import { useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getOrCreateTerminalEntry } from '@/lib/terminalRegistry';
-import ComposeBar from './ComposeBar';
+import ComposeBar, { useComposeLayout } from './ComposeBar';
 import { useWorkspaceStore } from '@/app/store/workspaceStore';
+import { heldElsewhere } from '@/lib/appWindow';
 import '@xterm/xterm/css/xterm.css';
 
 interface TerminalTabProps {
@@ -58,6 +59,10 @@ function setTerminalFontSize(id: string, entry: Entry, next: number) {
 
 export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessionId }: TerminalTabProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const composeDocked = useComposeLayout((s) => s.docked);
+  // While this conversation's Claude is working, the pane gets the same
+  // green ring as its row in the sidebar.
+  const working = useWorkspaceStore((s) => !!agentSessionId && s.agentStatus[agentSessionId] === 'working');
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -319,6 +324,10 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
     };
     const checkAgentMarker = (data: string) => {
       if (!agentSessionId) return;
+      // Live in another window: that window reads the spinner and shares
+      // working / finished with the others (workspaceSync). Reading it here
+      // too lit a "finished" ring that only this window had.
+      if (heldElsewhere(id)) return;
       const combined = stripAnsi(agentCarry + data);
       agentCarry = data.slice(-16);
       if (!SPINNER.test(combined) && !combined.toLowerCase().includes('interrupt')) return;
@@ -730,9 +739,18 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
         <div ref={containerRef} className="absolute inset-1 overflow-hidden" />
         {/* Claude tabs get a real text box to write in (see ComposeBar). It
             floats over the bottom of the terminal, where Claude's own input
-            line is, and stays see-through while empty. */}
-        {agentSessionId && <ComposeBar tabId={id} />}
+            line is, and stays see-through while empty — or, docked, sits
+            under the terminal, which is shortened to make room. */}
+        {agentSessionId && !composeDocked && <ComposeBar tabId={id} />}
       </div>
+      {agentSessionId && composeDocked && <ComposeBar tabId={id} />}
+      {working && (
+        <div
+          aria-hidden
+          className="ai-ring-working ai-ring-pane pointer-events-none"
+          style={{ position: 'absolute', inset: 0, zIndex: 20 }}
+        />
+      )}
     </div>
   );
 }

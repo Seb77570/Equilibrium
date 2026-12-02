@@ -11,6 +11,7 @@ import {
   SIDEBAR_MAX_WIDTH,
 } from '@/app/store/workspaceStore';
 import { useTimeStore } from '@/app/store/timeStore';
+import { isMainWindow, useTabOwners, heldElsewhere, takeOver, HATCH_STYLE, windowName } from '@/lib/appWindow';
 import { BackdateStartModal } from './ProjectCard';
 import { invoke } from '@tauri-apps/api/core';
 import SidebarAddressGroup from './SidebarAddressGroup';
@@ -273,8 +274,17 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
     });
   };
 
+  // Terminal tabs live in another window are hatched; opening one asks first.
+  const tabOwners = useTabOwners();
+  const heldBy = (t: TabConfig) => (t.type === 'terminal' ? heldElsewhere(t.id, tabOwners) : null);
+  const heldTitle = (t: TabConfig) => {
+    const h = heldBy(t);
+    return h ? `${t.title} · active in ${windowName(h)}` : t.title;
+  };
+
   // Activate a specific Claude conversation tab from the sidebar tree.
-  const openClaudeTab = (w: Workspace, tab: TabConfig) => {
+  const openClaudeTab = async (w: Workspace, tab: TabConfig) => {
+    if (heldBy(tab) && !(await takeOver(tab.id, tab.title))) return;
     const paneId = findPaneIdForTab(w.layout, tab.id);
     setActiveWorkspace(w.id);
     if (paneId) setActiveTab(w.id, tab.id, paneId);
@@ -284,7 +294,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
   return (
     <aside
       style={{ width: sidebarWidth }}
-      className="glass-sidebar h-full p-6 flex flex-col z-50 relative shrink-0"
+      className="glass-sidebar h-full px-3 py-6 flex flex-col z-50 relative shrink-0"
     >
       {/* Right edge: drag to resize, double-click for the default width. The
           sidebar sits at x=0, so the pointer's own x is the width. */}
@@ -319,19 +329,22 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
           gets a bounded height to scroll inside. */}
       <nav className="flex-1 min-h-0 flex flex-col gap-6">
         {/* Main Nav */}
-        <div className="space-y-2">
+        <div className="space-y-0.5">
           <NavItem
             icon={<LayoutDashboard size={20} />}
             label="Dashboard"
             active={activeView === 'dashboard'}
             onClick={() => onNavigate('dashboard')}
           />
-          <NavItem
-            icon={<Clock size={20} />}
-            label="Time"
-            active={activeView === 'time'}
-            onClick={() => onNavigate('time')}
-          />
+          {/* Time is tracked by the main window only. */}
+          {isMainWindow() && (
+            <NavItem
+              icon={<Clock size={20} />}
+              label="Time"
+              active={activeView === 'time'}
+              onClick={() => onNavigate('time')}
+            />
+          )}
           <NavItem
             icon={<ListTodo size={20} />}
             label="To Do"
@@ -527,9 +540,10 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                 return (
                   <div
                     key={t.id}
-                    onClick={() => openClaudeTab(w, t)}
-                    title={t.title}
-                    className={`group/conv relative flex items-center gap-2 px-2 py-1 text-[11px] font-normal cursor-pointer transition-colors ${
+                    onClick={() => void openClaudeTab(w, t)}
+                    title={heldTitle(t)}
+                    style={heldBy(t) ? HATCH_STYLE : undefined}
+                    className={`group/conv relative flex items-center gap-2 px-2 py-1 text-[11px] font-normal cursor-pointer transition-colors ${heldBy(t) ? 'opacity-50' : ''} ${
                       isTabActive ? 'bg-[#CDD3DB] text-[#14171C]' : 'text-white/35 hover:text-white hover:bg-white/5'
                     }`}
                   >
@@ -671,7 +685,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                     // pt-5 (not a margin on the pill) so the left rail runs
                     // uninterrupted from the pill's bottom edge down to the
                     // first conversation.
-                    <div className="ml-[18px] pt-5 mb-1 border-l border-white/25 pl-2">
+                    <div className="ml-[10px] pt-5 mb-1 border-l border-white/25 pl-1.5">
                       <div className="space-y-0.5">
                       {claudeTabs.map(t => {
                         const working = agentStatus[t.agentSessionId!] === 'working';
@@ -701,15 +715,16 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                         return (
                           <div
                             key={t.id}
-                            onClick={() => openClaudeTab(w, t)}
+                            onClick={() => void openClaudeTab(w, t)}
+                            style={heldBy(t) ? HATCH_STYLE : undefined}
                             onContextMenu={(e) => {
                               // Right-click → color picker, same as tabs.
                               e.preventDefault();
                               e.stopPropagation();
                               setConvColorMenu({ wId: w.id, tabId: t.id, top: e.clientY + 4, left: e.clientX });
                             }}
-                            title={t.title}
-                            className={`group/conv relative flex items-center gap-2 px-2 py-1 rounded-none text-[11px] font-normal cursor-pointer transition-colors ${rowClass} ${aiRingClass(working, unread)}`}
+                            title={heldTitle(t)}
+                            className={`group/conv relative flex items-center gap-2 px-2 py-1 rounded-none text-[11px] font-normal cursor-pointer transition-colors ${heldBy(t) ? 'opacity-50' : ''} ${rowClass} ${aiRingClass(working, unread)}`}
                           >
                             {/* Sparkles inherits the row text color when the
                                 row is tinted, so it matches the highlight. */}
@@ -919,12 +934,12 @@ function NavItem({ icon, label, active = false, onClick }: { icon: React.ReactNo
     <div
       onClick={onClick}
       className={`
-      relative flex items-center space-x-3 px-4 py-3 rounded-lg transition-all duration-200 cursor-pointer
+      relative flex items-center space-x-3 px-4 py-2 rounded-lg transition-all duration-200 cursor-pointer
       ${active
         ? "bg-surface-raised text-ink"
         : "text-ink-dim hover:text-ink hover:bg-surface-raised"}
     `}>
-      {active && <span className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full bg-alive" />}
+      {active && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-alive" />}
       {icon}
       <span className="font-medium text-sm">{label}</span>
     </div>
@@ -962,14 +977,16 @@ function WorkspaceActionBar({ workspaceId, projectPath, onClose }: { workspaceId
     };
   }, [projectPath]);
   const base = 'flex items-center justify-center py-1 rounded-none transition-colors cursor-pointer';
+  // The chrono belongs to the main window (time is tracked there only).
+  const chrono = !!projectPath && isMainWindow();
   return (
     <>
       <div
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
-        className={`grid ${projectPath ? 'grid-cols-3' : 'grid-cols-1'} gap-1 mt-1`}
+        className={`grid ${chrono ? 'grid-cols-3' : 'grid-cols-1'} gap-1 mt-1`}
       >
-        {projectPath && (
+        {chrono && projectPath && (
           <button
             onClick={() => toggle(projectPath)}
             title={isRunning ? 'Tracking time · click to stop' : 'Start tracking'}
@@ -982,7 +999,7 @@ function WorkspaceActionBar({ workspaceId, projectPath, onClose }: { workspaceId
             {isRunning ? <Pause size={12} /> : <Clock size={12} />}
           </button>
         )}
-        {projectPath && (
+        {chrono && projectPath && (
           <button
             onClick={() => { if (!isRunning) setBackdating(true); }}
             disabled={isRunning}

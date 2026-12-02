@@ -2,6 +2,28 @@ import { Circle, CircleDot, FlaskConical, Megaphone, ChevronUp, ChevronDown } fr
 import { nextStatus, previousStatus, STATUS_LABEL } from '@/app/store/todoStore';
 import type { TodoStatus, TodoColor } from '@/app/store/todoStore';
 import { todoTextClass } from './todoColors';
+import { create } from 'zustand';
+
+// Steps folded by the user (Pending, Currently working…). One shared memory
+// for the To Do tab and the workspace panel, kept on this machine.
+const FOLDED_KEY = 'eq.todoFoldedSteps';
+function loadFolded(): TodoStatus[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(FOLDED_KEY) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+export const useFoldedSteps = create<{ folded: TodoStatus[]; toggle: (s: TodoStatus) => void }>((set) => ({
+  folded: typeof window === 'undefined' ? [] : loadFolded(),
+  toggle: (s) =>
+    set((st) => {
+      const folded = st.folded.includes(s) ? st.folded.filter((x) => x !== s) : [...st.folded, s];
+      try { localStorage.setItem(FOLDED_KEY, JSON.stringify(folded)); } catch { /* not kept, fine */ }
+      return { folded };
+    }),
+}));
 
 // The look of a task's step, shared by the workspace panel and the To Do tab
 // so a column called "Currently testing" is the same violet in both.
@@ -109,7 +131,8 @@ export function StepArrows({
   );
 
   return (
-    <div className={`flex items-center gap-0.5 shrink-0 ${compact ? 'mt-[2px]' : ''}`}>
+    // Compact (the workspace panel): one above the other, to spare width.
+    <div className={`flex items-center gap-0.5 shrink-0 ${compact ? 'flex-col mt-[2px]' : ''}`}>
       {button(-1, back)}
       {button(1, forward)}
     </div>

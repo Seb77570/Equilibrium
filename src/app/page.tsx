@@ -17,7 +17,11 @@ import QuotaPill from "@/components/QuotaPill";
 import RemoteBridge from "@/components/RemoteBridge";
 import FirstLaunchChoice from "@/components/FirstLaunchChoice";
 import { PROJECTS_CHANGED } from "@/lib/aliases";
-import { useTimeTracker } from "@/app/store/timeStore";
+import { useTimeTracker, useTimeStore } from "@/app/store/timeStore";
+import { isMainWindow, ACTIVITY_EVENT, watchTabOwners } from "@/lib/appWindow";
+import { startWorkspaceSync } from "@/lib/workspaceSync";
+import { peekTerminalEntry } from "@/lib/terminalRegistry";
+import { emitTo } from '@tauri-apps/api/event';
 import { usePortScan, useProjectIndex } from "@/app/store/portStore";
 import { SortableProject } from "@/components/SortableProject";
 import DetachedTabView from "@/components/DetachedTabView";
@@ -95,7 +99,8 @@ export default function Home() {
       console.error('[Home] getCurrentWindow failed:', err);
       label = 'main'; // default to main if Tauri APIs aren't available
     }
-    const next = label === 'main' ? 'main' : 'detached';
+    // Extra windows (Ctrl+N, "win-N") are full dashboards too.
+    const next = label.startsWith('detached-') ? 'detached' : 'main';
     console.log(`[Home] window label="${label}" detection=${detection} → route=${next}`);
     setDebugInfo(`label="${label}" → ${next}`);
     setRoute(next);
@@ -128,7 +133,54 @@ function MainDashboard() {
   // activity listeners on the window for the 5-min idle auto-stop, and
   // installs the once-per-minute on-disk checkpoint of running entries so
   // a crashed app loses ≤60s of an in-progress session.
-  useTimeTracker();
+  // Main window only: time is tracked once, for the whole app. Extra windows
+  // pass their activity on, so working in one doesn't look idle to the main.
+  const isMain = isMainWindow();
+  if (isMain) useTimeTracker(); // eslint-disable-line react-hooks/rules-of-hooks -- fixed for the window's life
+  useEffect(() => {
+    if (isMain) {
+      let un: (() => void) | undefined;
+      listen(ACTIVITY_EVENT, () => useTimeStore.getState().registerActivity()).then((fn) => { un = fn; });
+      return () => un?.();
+    }
+    let last = 0;
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - last < 5000) return;
+      last = now;
+      emitTo('main', ACTIVITY_EVENT).catch(() => {});
+    };
+    const events: (keyof WindowEventMap)[] = ['mousemove', 'mousedown', 'keydown', 'wheel'];
+    events.forEach((e) => window.addEventListener(e, onActivity, { passive: true, capture: true }));
+    return () => events.forEach((e) => window.removeEventListener(e, onActivity, { capture: true }));
+  }, [isMain]);
+
+  // Ctrl+N: a new app window (one per screen, a conversation in each).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key !== 'n' && e.key !== 'N') return;
+      e.preventDefault();
+      e.stopPropagation();
+      invoke('open_new_window').catch((err) => console.error('open_new_window failed:', err));
+    };
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
+  }, []);
+
+  // Several windows show the same projects and tabs (workspaceSync); each
+  // terminal tab is live in one window and hatched in the others. A tab
+  // that becomes live here must resize its terminal to this window: the
+  // other window had set the size.
+  useEffect(() => {
+    startWorkspaceSync();
+    watchTabOwners((ids) => {
+      for (const id of ids) {
+        const entry = peekTerminalEntry(id);
+        if (entry) { entry.lastSentRows = -1; entry.lastSentCols = -1; }
+      }
+    });
+  }, []);
 
   // Keeps the listening-port table fresh (which localhost addresses are up,
   // and which program owns each) plus the registry's dev commands, used when
@@ -395,9 +447,9 @@ function MainDashboard() {
       <FullscreenToggle />
       <QuotaPill />
       <AttentionBadge />
-      <KeepAwake />
-      <RemoteBridge />
-      <FirstLaunchChoice />
+      {isMain && <KeepAwake />}
+      {isMain && <RemoteBridge />}
+      {isMain && <FirstLaunchChoice />}
       <Sidebar activeView={activeView} onNavigate={setActiveView} />
       
       <div className="flex-1 relative">
@@ -414,7 +466,7 @@ function MainDashboard() {
         </div>
 
         <div className={`absolute inset-0 p-8 overflow-y-auto transition-opacity duration-300 ${activeView === 'time' ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}>
-          <TimeView />
+          {isMain && <TimeView />}
         </div>
 
         <div className={`absolute inset-0 flex transition-opacity duration-300 ${activeView === 'workspaces' ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}>

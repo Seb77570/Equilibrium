@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { invoke } from '@tauri-apps/api/core';
+import { isMainWindow } from '@/lib/appWindow';
 import { disposeTerminalEntry } from '@/lib/terminalRegistry';
 import { zoneOrdered } from '@/lib/tabZones';
 
@@ -665,6 +666,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
     typeof window !== 'undefined'
       ? {
           getItem: async (name: string): Promise<string | null> => {
+            // Extra windows (Ctrl+N) start from the main window's list and
+            // then follow it live (lib/workspaceSync.ts).
             try {
               const fromFile = await invoke<string | null>('session_load');
               if (fromFile) return fromFile;
@@ -672,9 +675,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
               console.error('[workspaceStore] session_load failed:', e);
             }
             // One-time migration path from the pre-file localStorage era.
-            return window.localStorage.getItem(name);
+            return isMainWindow() ? window.localStorage.getItem(name) : null;
           },
           setItem: async (_name: string, value: string): Promise<void> => {
+            if (!isMainWindow()) return;
             try {
               await invoke('session_save', { value });
             } catch (e) {
@@ -682,6 +686,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
             }
           },
           removeItem: async (_name: string): Promise<void> => {
+            if (!isMainWindow()) return;
             try {
               await invoke('session_save', { value: '' });
             } catch (e) {

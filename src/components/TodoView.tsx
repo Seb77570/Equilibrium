@@ -1,7 +1,7 @@
 'use client';
 
 import { LinkText } from './LinkText';
-import { STATUS_STEPS, STEP_HEADING, StepArrows, statusAccent } from './todoStatus';
+import { STATUS_STEPS, STEP_HEADING, StepArrows, statusAccent, useFoldedSteps } from './todoStatus';
 import { useFlipMove } from './useFlipMove';
 import { todoTextClass, TodoColorMenu } from './todoColors';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
@@ -625,10 +625,13 @@ function StepGroups({
   projectLabel?: (path: string) => string;
   projectColor?: (path: string) => string | undefined;
 }) {
+  const folded = useFoldedSteps((s) => s.folded);
+  const toggleFold = useFoldedSteps((s) => s.toggle);
   return (
     <div className="space-y-3">
       {STATUS_STEPS.map((status) => {
         const list = todos.filter((t) => t.status === status);
+        const isFolded = folded.includes(status);
         const accent = statusAccent(status);
         const rows = list.map((t, i) => (
           <Fragment key={t.id}>
@@ -651,13 +654,18 @@ function StepGroups({
         return (
           <div key={status}>
             <h4
-              className={`flex items-center gap-1.5 text-[10px] uppercase tracking-[0.18em] font-bold mb-1.5 px-1 ${STEP_HEADING}`}
+              onClick={() => toggleFold(status)}
+              title={isFolded ? 'Show' : 'Hide'}
+              className={`group/step flex items-center gap-1.5 text-[10px] uppercase tracking-[0.18em] font-bold mb-1.5 px-1 cursor-pointer select-none ${STEP_HEADING}`}
             >
               {accent.icon}
               {STATUS_LABEL[status]}
               {list.length > 0 && <span className="text-white/25 tabular-nums">{list.length}</span>}
+              <span className={`text-white/30 transition-opacity ${isFolded ? '' : 'opacity-0 group-hover/step:opacity-100'}`}>
+                {isFolded ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+              </span>
             </h4>
-            {list.length === 0 ? (
+            {isFolded ? null : list.length === 0 ? (
               <p className="px-1 pb-0.5 text-[11px] text-white/15 italic">Nothing here.</p>
             ) : sortable ? (
               <SortableContext items={list.map((t) => t.id)} strategy={verticalListSortingStrategy}>

@@ -198,6 +198,26 @@ pub fn spawn_terminal(
     // overlapping. xterm.js advertises full xterm-256color support so
     // declaring it matches reality.
     cmd.env("TERM", "xterm-256color");
+    // When Equilibrium itself was started from inside a Claude Code session
+    // (`tauri dev` run by Claude), it inherits that session's markers. A
+    // Claude started in our terminals would then believe it is a child
+    // session and stop saving its transcript. These are never ours to pass on.
+    for key in [
+        "CLAUDECODE",
+        "CLAUDE_PID",
+        "CLAUDE_EFFORT",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_CHILD_NOTES_DIR",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_BRIDGE_SESSION_ID",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_EXECPATH",
+    ] {
+        cmd.env_remove(key);
+    }
     cmd.env("COLORTERM", "truecolor");
 
     let child_pid = match pair.slave.spawn_command(cmd) {

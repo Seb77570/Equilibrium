@@ -5,6 +5,7 @@ import { useWorkspaceStore, LayoutNode } from '@/app/store/workspaceStore';
 import { Sparkles, Plus, Pencil, Check, X, Loader2, GitBranch, RefreshCw, MessageSquare } from 'lucide-react';
 import AddressPanel from './AddressPanel';
 import { SETTINGS_CHANGED } from '@/lib/settings';
+import { useTabOwners, heldElsewhere, takeOver, windowName, HATCH_STYLE } from '@/lib/appWindow';
 
 interface SessionMeta {
   session_id: string;
@@ -78,6 +79,7 @@ export default function AiDashboard({ workspaceId, paneId, projectPath }: AiDash
   const setActiveTab = useWorkspaceStore((s) => s.setActiveTab);
   const renameTab = useWorkspaceStore((s) => s.renameTab);
 
+  const tabOwners = useTabOwners();
   // Map of sessionId → open tab id, for "is this conversation open?".
   const openTabs: Record<string, string> = {};
   if (workspace) {
@@ -129,11 +131,13 @@ export default function AiDashboard({ workspaceId, paneId, projectPath }: AiDash
 
   const shell = 'powershell.exe';
 
-  const openConversation = (s: SessionMeta) => {
+  const openConversation = async (s: SessionMeta) => {
     const ws = useWorkspaceStore.getState().workspaces.find((w) => w.id === workspaceId);
     if (!ws) return;
     const existingTabId = Object.values(ws.allTabs).find((t) => t.agentSessionId === s.session_id)?.id;
     if (existingTabId) {
+      // Live in another window: ask, then bring it over.
+      if (!(await takeOver(existingTabId, ws.allTabs[existingTabId]?.title))) return;
       const pid = findPaneIdForTab(ws.layout, existingTabId) ?? paneId;
       setActiveTab(workspaceId, existingTabId, pid);
       return;
@@ -254,6 +258,7 @@ export default function AiDashboard({ workspaceId, paneId, projectPath }: AiDash
         ) : (
           <div className="flex flex-col gap-1.5">
             {sessions.map((s) => {
+              const heldBy = openTabs[s.session_id] ? heldElsewhere(openTabs[s.session_id], tabOwners) : null;
               const isOpen = !!openTabs[s.session_id];
               const isWorking = isOpen && agentStatus[s.session_id] === 'working';
               const isUnread = isOpen && !!agentUnread[s.session_id];
@@ -262,9 +267,13 @@ export default function AiDashboard({ workspaceId, paneId, projectPath }: AiDash
               return (
                 <div
                   key={s.session_id}
-                  onClick={() => !isEditing && openConversation(s)}
+                  onClick={() => { if (!isEditing) void openConversation(s); }}
+                  title={heldBy ? `Active in ${windowName(heldBy)}` : undefined}
+                  style={heldBy ? HATCH_STYLE : undefined}
                   className={`group relative flex items-center gap-3 px-4 py-3 rounded-xl border transition-all cursor-pointer ${
-                    isOpen
+                    heldBy
+                      ? 'opacity-50 bg-white/[0.02] border-white/10'
+                      : isOpen
                       ? 'bg-brand/10 border-brand-light/30 hover:bg-brand/15'
                       : 'bg-white/[0.03] border-white/5 hover:bg-white/[0.06] hover:border-white/10'
                   }`}

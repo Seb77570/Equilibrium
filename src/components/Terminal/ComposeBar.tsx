@@ -1,7 +1,8 @@
 'use client';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { SendHorizontal, Table2, ChevronDown, MessageSquareText } from 'lucide-react';
+import { SendHorizontal, Table2, ChevronDown, MessageSquareText, PanelBottom, Layers } from 'lucide-react';
+import { create } from 'zustand';
 import { getOrCreateTerminalEntry } from '@/lib/terminalRegistry';
 import {
   asTerminalPaste,
@@ -31,6 +32,25 @@ const MAX_DROP_BYTES = 25 * 1024 * 1024;
 // Claude takes a paste in asynchronously; Enter must arrive after it.
 const SUBMIT_DELAY_MS = 120;
 const MAX_HEIGHT_PX = 220;
+// Docked under the terminal, the box keeps one height: growing line by line
+// would resize the terminal (and Claude's screen) at every new line.
+const DOCKED_HEIGHT_PX = 120;
+
+// Two ways to show the box, for every Claude tab at once, kept on this
+// machine: floating over the bottom of the terminal (the original), or
+// docked under it, the terminal shortened to make room.
+const LAYOUT_KEY = 'eq.composeDocked';
+export const useComposeLayout = create<{ docked: boolean; toggle: () => void }>((set) => ({
+  docked: (() => {
+    try { return typeof window !== 'undefined' && localStorage.getItem(LAYOUT_KEY) === '1'; } catch { return false; }
+  })(),
+  toggle: () =>
+    set((s) => {
+      const docked = !s.docked;
+      try { localStorage.setItem(LAYOUT_KEY, docked ? '1' : '0'); } catch { /* not kept, fine */ }
+      return { docked };
+    }),
+}));
 
 export default function ComposeBar({ tabId }: { tabId: string }) {
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -38,6 +58,8 @@ export default function ComposeBar({ tabId }: { tabId: string }) {
   const [collapsed, setCollapsed] = useState(() => folded.has(tabId));
   const [dragOver, setDragOver] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const docked = useComposeLayout((s) => s.docked);
+  const toggleLayout = useComposeLayout((s) => s.toggle);
   // While browsing the history with ↑/↓: where we are, and the draft to give
   // back when ↓ walks past the newest entry.
   const historyIndex = useRef<number | null>(null);
@@ -56,9 +78,13 @@ export default function ComposeBar({ tabId }: { tabId: string }) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    if (docked) {
+      el.style.height = `${DOCKED_HEIGHT_PX}px`;
+      return;
+    }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT_PX)}px`;
-  }, [value, collapsed]);
+  }, [value, collapsed, docked]);
 
   useEffect(() => {
     if (!notice) return;
@@ -253,7 +279,7 @@ export default function ComposeBar({ tabId }: { tabId: string }) {
 
   if (collapsed) {
     return (
-      <div className="absolute bottom-1 right-2 z-10">
+      <div className={docked ? 'shrink-0 flex justify-end px-2 py-0.5 border-t border-white/10' : 'absolute bottom-1 right-2 z-10'}>
         <button
           onClick={() => {
             setCollapsed(false);
@@ -271,11 +297,12 @@ export default function ComposeBar({ tabId }: { tabId: string }) {
   const iconButton = 'p-1.5 rounded text-white/35 hover:text-white hover:bg-white/5 transition-colors disabled:opacity-30 disabled:hover:bg-transparent';
   // Empty, the box lets Claude's input line and status (model, permissions)
   // show through; with text in it, it turns solid so the two don't mix.
-  const empty = value === '';
+  // Docked, nothing shows through: always solid.
+  const empty = value === '' && !docked;
 
   return (
     <div
-      className="absolute inset-x-0 bottom-0 z-10 px-2 pt-1.5 pb-1"
+      className={docked ? 'shrink-0 px-2 pt-1.5 pb-1 border-t border-white/10' : 'absolute inset-x-0 bottom-0 z-10 px-2 pt-1.5 pb-1'}
       onDragOver={(e) => {
         if (!isFileDrag(e)) return;
         e.preventDefault();
@@ -323,6 +350,13 @@ export default function ComposeBar({ tabId }: { tabId: string }) {
         </button>
         <button onClick={() => void send()} disabled={!value.trim()} title="Send (Enter)" className={`${iconButton} hover:text-brand`}>
           <SendHorizontal size={14} />
+        </button>
+        <button
+          onClick={toggleLayout}
+          title={docked ? 'Float the box over the terminal' : 'Put the box under the terminal'}
+          className={iconButton}
+        >
+          {docked ? <Layers size={14} /> : <PanelBottom size={14} />}
         </button>
         <button onClick={() => setCollapsed(true)} title="Hide the message box" className={iconButton}>
           <ChevronDown size={14} />
