@@ -17,6 +17,7 @@
     "dialog:allow-ask",
     "dialog:allow-message",
     "dialog:allow-open",
-    "dialog:allow-save"
+    "dialog:allow-save",
+    "updater:default"
   ]
 }

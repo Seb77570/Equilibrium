@@ -16,6 +16,7 @@ import KeepAwake from "@/components/KeepAwake";
 import QuotaPill from "@/components/QuotaPill";
 import RemoteBridge from "@/components/RemoteBridge";
 import FirstLaunchChoice from "@/components/FirstLaunchChoice";
+import UpdateBanner from "@/components/UpdateBanner";
 import { PROJECTS_CHANGED } from "@/lib/aliases";
 import { useTimeTracker, useTimeStore } from "@/app/store/timeStore";
 import { isMainWindow, ACTIVITY_EVENT, watchTabOwners } from "@/lib/appWindow";
@@ -450,6 +451,7 @@ function MainDashboard() {
       {isMain && <KeepAwake />}
       {isMain && <RemoteBridge />}
       {isMain && <FirstLaunchChoice />}
+      {isMain && <UpdateBanner />}
       <Sidebar activeView={activeView} onNavigate={setActiveView} />
       
       <div className="flex-1 relative">

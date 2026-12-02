@@ -110,6 +110,12 @@ export const useNoteStore = create<NoteState>((set, get) => ({
   },
 }));
 
+/** Writes every edit still waiting for its timer (before the app is closed by an update). */
+export async function flushPendingNotes(): Promise<void> {
+  const flush = useNoteStore.getState().flush;
+  await Promise.all(Array.from(timers.keys()).map((p) => flush(p)));
+}
+
 /** Loads every note once per app session. Safe to call from several components. */
 export function useNotes(): void {
   const loaded = useNoteStore((s) => s.loaded);
