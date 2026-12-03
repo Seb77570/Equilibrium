@@ -56,4 +56,4 @@ execFileSync(
   ['release', 'create', tag, setup, latestPath, '--repo', REPO, '--target', head, '--title', `Equilibrium ${version}`, '--notes', notes],
   { stdio: 'inherit', cwd: root }
 );
-console.log(`[release] ${tag} published. Installed apps will offer it within a few hours (or at their next start).`);
+console.log(`[release] ${tag} published. Installed apps will offer it within about ten minutes.`);

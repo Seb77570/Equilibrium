@@ -8,14 +8,16 @@ import { useWorkspaceStore } from '@/app/store/workspaceStore';
 import { flushPendingNotes } from '@/app/store/noteStore';
 
 // New versions are published as GitHub releases (scripts/release.js). The
-// main window looks for one at start and every few hours, and offers it in a
-// small pill at the top. Installing closes the app (a Windows installer can't
+// main window looks for one at start, every ten minutes, and when it comes
+// back to the front (at most every two minutes), so a new version shows up
+// soon after it is published; it is offered in a small pill at the top. Installing closes the app (a Windows installer can't
 // replace a running app), installs with a progress bar, and starts the app
 // again: the windows and tabs come back, but a Claude that was working is
 // stopped — hence the warning.
 
 const FIRST_CHECK_MS = 15_000;
-const EVERY_MS = 4 * 60 * 60 * 1000;
+const EVERY_MS = 10 * 60 * 1000;
+const ON_FOCUS_MIN_GAP_MS = 2 * 60 * 1000;
 
 export default function UpdateBanner() {
   const [update, setUpdate] = useState<Update | null>(null);
@@ -27,17 +29,24 @@ export default function UpdateBanner() {
   useEffect(() => {
     // `tauri dev` is not an installed app: nothing to update.
     if (process.env.NODE_ENV !== 'production') return;
+    let lastLook = 0;
     const look = () => {
       if (busy.current) return;
+      lastLook = Date.now();
       check()
         .then((u) => setUpdate(u))
         .catch((e) => console.warn('[update] check failed:', e));
     };
     const first = setTimeout(look, FIRST_CHECK_MS);
     const every = setInterval(look, EVERY_MS);
+    const onFocus = () => {
+      if (Date.now() - lastLook > ON_FOCUS_MIN_GAP_MS) look();
+    };
+    window.addEventListener('focus', onFocus);
     return () => {
       clearTimeout(first);
       clearInterval(every);
+      window.removeEventListener('focus', onFocus);
     };
   }, []);
 
