@@ -14,7 +14,7 @@ import FullscreenToggle from "@/components/FullscreenToggle";
 import AttentionBadge from "@/components/AttentionBadge";
 import KeepAwake from "@/components/KeepAwake";
 import QuotaPill from "@/components/QuotaPill";
-import RemoteBridge from "@/components/RemoteBridge";
+import RemoteBridge, { startScreenRelay } from "@/components/RemoteBridge";
 import FirstLaunchChoice from "@/components/FirstLaunchChoice";
 import UpdateBanner from "@/components/UpdateBanner";
 import { PROJECTS_CHANGED } from "@/lib/aliases";
@@ -175,6 +175,7 @@ function MainDashboard() {
   // other window had set the size.
   useEffect(() => {
     startWorkspaceSync();
+    if (!isMain) startScreenRelay();
     watchTabOwners((ids) => {
       for (const id of ids) {
         const entry = peekTerminalEntry(id);

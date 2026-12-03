@@ -294,7 +294,7 @@ export default function ComposeBar({ tabId }: { tabId: string }) {
     );
   }
 
-  const iconButton = 'p-1.5 rounded text-white/35 hover:text-white hover:bg-white/5 transition-colors disabled:opacity-30 disabled:hover:bg-transparent';
+  const iconButton = 'p-1 rounded text-white/35 hover:text-white hover:bg-white/5 transition-colors disabled:opacity-30 disabled:hover:bg-transparent';
   // Empty, the box lets Claude's input line and status (model, permissions)
   // show through; with text in it, it turns solid so the two don't mix.
   // Docked, nothing shows through: always solid.
@@ -337,30 +337,34 @@ export default function ComposeBar({ tabId }: { tabId: string }) {
           onPaste={(e) => void onPaste(e)}
           className="flex-1 min-w-0 resize-none bg-transparent py-1 text-[13px] leading-5 text-white/90 outline-none custom-scrollbar"
         />
-        <button
-          onClick={() => {
-            const el = ref.current;
-            const atLineStart = !el || el.selectionStart === 0 || value[el.selectionStart - 1] === '\n';
-            insert(`${atLineStart ? '' : '\n'}${TABLE_TEMPLATE}`);
-          }}
-          title="Insert a table"
-          className={iconButton}
-        >
-          <Table2 size={14} />
-        </button>
-        <button onClick={() => void send()} disabled={!value.trim()} title="Send (Enter)" className={`${iconButton} hover:text-brand`}>
-          <SendHorizontal size={14} />
-        </button>
-        <button
-          onClick={toggleLayout}
-          title={docked ? 'Float the box over the terminal' : 'Put the box under the terminal'}
-          className={iconButton}
-        >
-          {docked ? <Layers size={14} /> : <PanelBottom size={14} />}
-        </button>
-        <button onClick={() => setCollapsed(true)} title="Hide the message box" className={iconButton}>
-          <ChevronDown size={14} />
-        </button>
+        {/* One column on the right: the text gets the full width. Send stays
+            at the bottom, where the eye ends the message. */}
+        <div className="flex shrink-0 flex-col items-center gap-0.5 self-stretch justify-end">
+          <button onClick={() => setCollapsed(true)} title="Hide the message box" className={iconButton}>
+            <ChevronDown size={14} />
+          </button>
+          <button
+            onClick={toggleLayout}
+            title={docked ? 'Float the box over the terminal' : 'Put the box under the terminal'}
+            className={iconButton}
+          >
+            {docked ? <Layers size={14} /> : <PanelBottom size={14} />}
+          </button>
+          <button
+            onClick={() => {
+              const el = ref.current;
+              const atLineStart = !el || el.selectionStart === 0 || value[el.selectionStart - 1] === '\n';
+              insert(`${atLineStart ? '' : '\n'}${TABLE_TEMPLATE}`);
+            }}
+            title="Insert a table"
+            className={iconButton}
+          >
+            <Table2 size={14} />
+          </button>
+          <button onClick={() => void send()} disabled={!value.trim()} title="Send (Enter)" className={`${iconButton} hover:text-brand`}>
+            <SendHorizontal size={14} />
+          </button>
+        </div>
       </div>
       {notice && <div className="px-1 pt-0.5 text-[10px] text-white/50 truncate">{notice}</div>}
     </div>

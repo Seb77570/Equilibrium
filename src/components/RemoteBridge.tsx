@@ -3,6 +3,26 @@ import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useWorkspaceStore, type LayoutNode } from '@/app/store/workspaceStore';
 import { peekTerminalEntry } from '@/lib/terminalRegistry';
+import { emitTo, listen } from '@tauri-apps/api/event';
+import { ownerOf } from '@/lib/appWindow';
+
+// The phone's Console shows what a terminal displays. Only the window a
+// conversation is live in has its screen right (the others keep no terminal
+// for it, or one of another size), so the main window asks that window to
+// send it.
+const SCREEN_REQUEST = 'eq-screen-request';
+
+async function sendScreen(tabId: string): Promise<void> {
+  const text = screenText(tabId);
+  if (text !== null) await invoke('remote_screen', { tabId, text, rich: screenRich(tabId) });
+}
+
+/** In an extra window: answer the main window's screen requests. */
+export function startScreenRelay(): void {
+  listen<string>(SCREEN_REQUEST, (e) => {
+    sendScreen(e.payload).catch(() => {});
+  }).catch(() => {});
+}
 
 // Link between this window and the phone page (src-tauri/src/remote.rs).
 //
@@ -213,8 +233,9 @@ export default function RemoteBridge() {
         for (const req of reply.create ?? []) await createConversation(req);
 
         if (reply.watch) {
-          const text = screenText(reply.watch);
-          if (text !== null) await invoke('remote_screen', { tabId: reply.watch, text, rich: screenRich(reply.watch) });
+          const owner = ownerOf(reply.watch);
+          if (owner === 'main') await sendScreen(reply.watch);
+          else await emitTo(owner, SCREEN_REQUEST, reply.watch);
         }
       } catch (err) {
         console.error('Phone bridge sync failed:', err);

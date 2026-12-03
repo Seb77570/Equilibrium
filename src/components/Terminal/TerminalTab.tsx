@@ -523,7 +523,14 @@ export default function TerminalTab({ id, shell, cwd, initialCommand, agentSessi
                   log(`gap recovery failed: ${e}`, 'warn');
                 }
               }
-              entry.term.write(p.data);
+              // Claude redraws the whole conversation after a resize (taking
+              // a tab over from another window, a window moved to another
+              // screen): it wipes the scrollback (ESC[3J) and prints it all
+              // again. A reader scrolled up even a little kept the same line
+              // number — now the very top of the conversation — and had to
+              // scroll all the way down. Back to the bottom instead.
+              const redraw = p.data.includes('\x1b[3J');
+              entry.term.write(p.data, redraw ? () => entry.term.scrollToBottom() : undefined);
               expectedOffset = p.next;
             });
             scheduleRepaint();
