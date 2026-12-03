@@ -37,12 +37,12 @@ const MAX_HEIGHT_PX = 220;
 const DOCKED_HEIGHT_PX = 120;
 
 // Two ways to show the box, for every Claude tab at once, kept on this
-// machine: floating over the bottom of the terminal (the original), or
-// docked under it, the terminal shortened to make room.
+// machine: docked under the terminal, the terminal shortened to make room
+// (the default), or floating over the bottom of the terminal.
 const LAYOUT_KEY = 'eq.composeDocked';
 export const useComposeLayout = create<{ docked: boolean; toggle: () => void }>((set) => ({
   docked: (() => {
-    try { return typeof window !== 'undefined' && localStorage.getItem(LAYOUT_KEY) === '1'; } catch { return false; }
+    try { return typeof window === 'undefined' || localStorage.getItem(LAYOUT_KEY) !== '0'; } catch { return true; }
   })(),
   toggle: () =>
     set((s) => {
