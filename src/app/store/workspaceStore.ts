@@ -679,6 +679,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
           },
           setItem: async (_name: string, value: string): Promise<void> => {
             if (!isMainWindow()) return;
+            // Nothing is written before the saved list has been read: a
+            // change in the first instants (a status, a sync from another
+            // window) would otherwise save the empty starting list over it.
+            if (!useWorkspaceStore.persist?.hasHydrated()) return;
             try {
               await invoke('session_save', { value });
             } catch (e) {

@@ -167,7 +167,11 @@ export function startWorkspaceSync(): void {
 
   if (isMainWindow()) {
     // A new window asks for the current list.
-    listen<string>(REQUEST, (e) => send(e.payload)).catch(() => {});
+    // Never before our own list is read: an empty answer would empty theirs.
+    listen<string>(REQUEST, (e) => {
+      if (useWorkspaceStore.persist.hasHydrated()) send(e.payload);
+      else useWorkspaceStore.persist.onFinishHydration(() => send(e.payload));
+    }).catch(() => {});
   } else {
     // Our list was read from disk; the main's may be newer.
     const ask = () => emitTo('main', REQUEST, me).catch(() => {});

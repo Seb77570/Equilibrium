@@ -205,16 +205,48 @@ pub fn session_load(app: AppHandle) -> Result<Option<String>, String> {
     // A `tauri dev` build keeps its own list, starting empty: sharing one
     // file let a test run replace the real open tabs, and reopening the same
     // conversations would put two Claudes on each.
-    match fs::read_to_string(path) {
-        Ok(s) if !s.trim().is_empty() => Ok(Some(s)),
-        _ => Ok(None),
-    }
+    //
+    // A file a crash cut short (empty, or JSON broken off) falls back to the
+    // previous good one, kept by session_save.
+    let read_ok = |p: &Path| {
+        fs::read_to_string(p)
+            .ok()
+            .filter(|s| !s.trim().is_empty() && serde_json::from_str::<serde_json::Value>(s).is_ok())
+    };
+    Ok(read_ok(&path).or_else(|| read_ok(&previous_of(&path))))
 }
 
 #[tauri::command]
 pub fn session_save(app: AppHandle, value: String) -> Result<(), String> {
     let path = config_file(&app, SESSION_FILE)?;
-    fs::write(path, value).map_err(|e| e.to_string())
+    write_keeping_previous(&path, &value)
+}
+
+fn previous_of(path: &Path) -> PathBuf {
+    path.with_extension("prev.json")
+}
+
+/// Writes a file so that a crash or power cut never leaves it half written:
+/// the new content goes to a temporary file, is forced onto the disk, and
+/// only then takes the file's place. The version it replaces is kept as
+/// `<name>.prev.json`. (On 2026-12-04 a PC crash during a plain write left
+/// the open-tabs list empty.)
+pub(crate) fn write_keeping_previous(path: &Path, content: &str) -> Result<(), String> {
+    use std::io::Write;
+    let temp = path.with_extension("json.tmp");
+    {
+        let mut f = fs::File::create(&temp).map_err(|e| e.to_string())?;
+        f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    // Keep the current file as the previous version, if it is a whole one.
+    if fs::read_to_string(path)
+        .ok()
+        .map_or(false, |s| serde_json::from_str::<serde_json::Value>(&s).is_ok())
+    {
+        let _ = fs::copy(path, previous_of(path));
+    }
+    fs::rename(&temp, path).map_err(|e| e.to_string())
 }
 
 // The project registry lives in the app data dir alongside settings.json /
@@ -1459,5 +1491,27 @@ services:
         let before = ports.len();
         ports.dedup();
         assert_eq!(before, ports.len(), "duplicate ports in {found:?}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_keeps_the_previous_whole_version() {
+        let dir = std::env::temp_dir().join(format!("eq-session-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace_session.json");
+        write_keeping_previous(&path, r#"{"v":1}"#).unwrap();
+        write_keeping_previous(&path, r#"{"v":2}"#).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"v":2}"#);
+        assert_eq!(fs::read_to_string(previous_of(&path)).unwrap(), r#"{"v":1}"#);
+        // A file a crash cut short is not kept as "previous".
+        fs::write(&path, r#"{"v":3"#).unwrap();
+        write_keeping_previous(&path, r#"{"v":4}"#).unwrap();
+        assert_eq!(fs::read_to_string(previous_of(&path)).unwrap(), r#"{"v":1}"#);
+        assert!(!path.with_extension("json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -225,7 +225,7 @@ fn save_now(app: &AppHandle) {
     }
     let Some(path) = windows_file(app) else { return };
     if let Ok(json) = serde_json::to_string_pretty(&snapshot(app)) {
-        let _ = std::fs::write(path, json);
+        let _ = crate::project::write_keeping_previous(&path, &json);
     }
 }
 
