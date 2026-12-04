@@ -1,4 +1,7 @@
-import { LayoutDashboard, FolderClosed, Github, Globe, Terminal, Plus, X, ListTodo, ChevronDown, ChevronRight, ChevronUp, History, Sparkles, Clock, Pause, NotebookPen, GitBranch } from "lucide-react";
+import { LayoutDashboard, FolderClosed, Github, Globe, Terminal, Plus, X, ListTodo, ChevronDown, ChevronRight, ChevronUp, History, Sparkles, Clock, Pause, NotebookPen, GitBranch, GripVertical } from "lucide-react";
+import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
+import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { useState, useEffect } from 'react';
 import {
   useWorkspaceStore,
@@ -26,6 +29,39 @@ import { usePortStore } from '@/app/store/portStore';
 
 /** The line between two groups of a workspace's rail. Inset from the rail's
  *  own left border so the two never touch and read as one bent line. */
+/** One project card in the sidebar, movable by its grip (top left). Its
+ *  conversations and tabs go with it: they are part of the same workspace. */
+function SortableWorkspace({ id, children }: { id: string; children: (grip: React.ReactNode) => React.ReactNode }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id });
+  const grip = (
+    <button
+      ref={setActivatorNodeRef}
+      {...attributes}
+      {...listeners}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      title="Drag to move this project"
+      className="shrink-0 -ml-1 touch-none cursor-grab active:cursor-grabbing text-white/25 hover:text-white/70 transition-colors"
+    >
+      <GripVertical size={12} />
+    </button>
+  );
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+        position: 'relative',
+        zIndex: isDragging ? 50 : undefined,
+        opacity: isDragging ? 0.7 : 1,
+      }}
+    >
+      {children(grip)}
+    </div>
+  );
+}
+
 function GroupRule() {
   return <div aria-hidden className="my-2 ml-1 mr-2 border-t border-white/15" />;
 }
@@ -118,6 +154,12 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
+  const moveWorkspace = useWorkspaceStore((s) => s.moveWorkspace);
+  // A small move first, so a plain click on the grip stays a click.
+  const dragSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  const onWorkspaceDragEnd = (e: DragEndEvent) => {
+    if (e.over && e.active.id !== e.over.id) moveWorkspace(String(e.active.id), String(e.over.id));
+  };
   const { workspaces, activeWorkspaceId, setActiveWorkspace, addWorkspace, removeWorkspace, renameWorkspace, projectStatuses, gitBranches, setGitBranch, agentStatus, agentUnread, setActiveTab, renameTab, setTabColor, removeTab } = useWorkspaceStore();
   // Addresses live in their own store; the rail needs the count to know
   // whether to draw a rule above that group.
@@ -509,6 +551,8 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
               bottom. The header above gives back the 3px so the gap under
               "Workspaces" stays where it was. */}
           <div className="space-y-3 overflow-y-auto custom-scrollbar p-[3px]">
+            <DndContext sensors={dragSensors} collisionDetection={closestCenter} onDragEnd={onWorkspaceDragEnd}>
+            <SortableContext items={workspaces.map((w) => w.id)} strategy={verticalListSortingStrategy}>
             {workspaces.map(w => {
               const isActive = activeView === 'workspaces' && activeWorkspaceId === w.id;
               const claudeTabs = Object.values(w.allTabs).filter(t => t.agentSessionId);
@@ -562,7 +606,8 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                 );
               };
               return (
-                <div key={w.id}>
+                <SortableWorkspace key={w.id} id={w.id}>{(grip) => (
+                <div>
                   {/* Branch label — sits directly on top of the pill, left
                       aligned and deliberately quiet: it's context, not a
                       control. Absent when the folder isn't a git repo. */}
@@ -625,6 +670,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                   >
                     {/* Line 1 — the name gets the full width. */}
                     <div className="flex items-center gap-2">
+                    {grip}
                     {editingWorkspaceId === w.id ? (
                       <input
                         autoFocus
@@ -791,8 +837,11 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
                     </div>
                   )}
                 </div>
+                )}</SortableWorkspace>
               );
             })}
+            </SortableContext>
+            </DndContext>
             
             {workspaces.length === 0 && (
               <div className="px-4 py-6 text-center text-xs text-white/30">

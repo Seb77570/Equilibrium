@@ -90,6 +90,8 @@ interface WorkspaceState {
   addWorkspace: (workspace: Workspace) => void;
   removeWorkspace: (id: string) => void;
   renameWorkspace: (id: string, newName: string) => void;
+  /** Moves a project in the sidebar (and every window, via workspaceSync). */
+  moveWorkspace: (fromId: string, toId: string) => void;
   setActiveWorkspace: (id: string) => void;
   
   addTab: (workspaceId: string, tab: TabConfig, paneId?: string) => void;
@@ -285,6 +287,15 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
     });
   },
 
+  moveWorkspace: (fromId, toId) => set((state) => {
+    const from = state.workspaces.findIndex((w) => w.id === fromId);
+    const to = state.workspaces.findIndex((w) => w.id === toId);
+    if (from < 0 || to < 0 || from === to) return state;
+    const next = state.workspaces.slice();
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    return { workspaces: next };
+  }),
   renameWorkspace: (id, newName) => set((state) => ({
     workspaces: state.workspaces.map(w => w.id === id ? { ...w, name: newName } : w)
   })),
