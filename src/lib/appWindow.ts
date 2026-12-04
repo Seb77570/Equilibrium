@@ -114,17 +114,10 @@ export const HATCH_STYLE = {
   backgroundImage: 'repeating-linear-gradient(135deg, rgba(255,255,255,0.08) 0 5px, transparent 5px 10px)',
 };
 
-/** Asks, then takes the tab over. Resolves true when it is now live here. */
-export async function takeOver(tabId: string, title?: string): Promise<boolean> {
-  const from = heldElsewhere(tabId);
-  if (!from) return true;
-  const { ask } = await import('@tauri-apps/plugin-dialog');
-  const ok = await ask(
-    `${title ? `"${title}"` : 'This tab'} is active in ${windowName(from)}.
-Use it here instead? It will be locked there.`,
-    { title: 'Equilibrium', kind: 'info', okLabel: 'Use it here', cancelLabel: 'Cancel' }
-  ).catch(() => false);
-  if (!ok) return false;
+/** Takes the tab over: it goes live here, hatched elsewhere. */
+export async function takeOver(tabId: string, _title?: string): Promise<boolean> {
+  // The "Use it here" button is the confirmation: no extra question.
+  if (!heldElsewhere(tabId)) return true;
   await claimTabs([tabId]);
   return true;
 }

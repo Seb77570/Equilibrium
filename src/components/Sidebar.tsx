@@ -14,7 +14,7 @@ import {
   SIDEBAR_MAX_WIDTH,
 } from '@/app/store/workspaceStore';
 import { useTimeStore } from '@/app/store/timeStore';
-import { isMainWindow, useTabOwners, heldElsewhere, takeOver, HATCH_STYLE, windowName } from '@/lib/appWindow';
+import { isMainWindow, useTabOwners, heldElsewhere, HATCH_STYLE, windowName } from '@/lib/appWindow';
 import { BackdateStartModal } from './ProjectCard';
 import { invoke } from '@tauri-apps/api/core';
 import SidebarAddressGroup from './SidebarAddressGroup';
@@ -324,9 +324,10 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
     return h ? `${t.title} · active in ${windowName(h)}` : t.title;
   };
 
-  // Activate a specific Claude conversation tab from the sidebar tree.
+  // Activate a specific Claude conversation tab from the sidebar tree. A
+  // tab live in another window shows here hatched, with its "Use it here"
+  // button (TabPane): no question asked on the click itself.
   const openClaudeTab = async (w: Workspace, tab: TabConfig) => {
-    if (heldBy(tab) && !(await takeOver(tab.id, tab.title))) return;
     const paneId = findPaneIdForTab(w.layout, tab.id);
     setActiveWorkspace(w.id);
     if (paneId) setActiveTab(w.id, tab.id, paneId);

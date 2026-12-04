@@ -5,7 +5,7 @@ import { useWorkspaceStore, LayoutNode } from '@/app/store/workspaceStore';
 import { Sparkles, Plus, Pencil, Check, X, Loader2, GitBranch, RefreshCw, MessageSquare } from 'lucide-react';
 import AddressPanel from './AddressPanel';
 import { SETTINGS_CHANGED } from '@/lib/settings';
-import { useTabOwners, heldElsewhere, takeOver, windowName, HATCH_STYLE } from '@/lib/appWindow';
+import { useTabOwners, heldElsewhere, windowName, HATCH_STYLE } from '@/lib/appWindow';
 
 interface SessionMeta {
   session_id: string;
@@ -136,8 +136,7 @@ export default function AiDashboard({ workspaceId, paneId, projectPath }: AiDash
     if (!ws) return;
     const existingTabId = Object.values(ws.allTabs).find((t) => t.agentSessionId === s.session_id)?.id;
     if (existingTabId) {
-      // Live in another window: ask, then bring it over.
-      if (!(await takeOver(existingTabId, ws.allTabs[existingTabId]?.title))) return;
+      // Live in another window: shown hatched, with its "Use it here" button.
       const pid = findPaneIdForTab(ws.layout, existingTabId) ?? paneId;
       setActiveTab(workspaceId, existingTabId, pid);
       return;
