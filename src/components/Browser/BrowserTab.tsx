@@ -1,6 +1,14 @@
 'use client';
 import { useState, useRef, useEffect } from 'react';
 import { RefreshCw, ExternalLink, Shield } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+
+// A local file (file:///C:/…, or a pasted C:\… path) can't load in the
+// iframe as is: local_files.rs serves it over http, at an address that
+// changes at every start — the tab keeps the file:/// one.
+const isLocalFile = (u: string) => /^file:\/\//i.test(u);
+const DRIVE_PATH = /^[a-z]:[\\/]/i;
+const toFileUrl = (p: string) => 'file:///' + p.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/').replace(/^([a-z])%3A/i, '$1:');
 
 interface BrowserTabProps {
   id: string;
@@ -20,6 +28,19 @@ export default function BrowserTab({ id, initialUrl }: BrowserTabProps) {
   const [url, setUrl] = useState(initialUrl || 'http://localhost:3000');
   const [inputUrl, setInputUrl] = useState(url);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  // What the iframe loads: the url itself, or the served copy of a local file.
+  const [src, setSrc] = useState<string>(isLocalFile(url) ? 'about:blank' : url);
+  useEffect(() => {
+    if (!isLocalFile(url)) {
+      setSrc(url);
+      return;
+    }
+    let live = true;
+    invoke<string>('local_file_url', { url })
+      .then((served) => { if (live) setSrc(served); })
+      .catch((e) => console.error('local file:', e));
+    return () => { live = false; };
+  }, [url]);
 
   useEffect(() => {
     if (initialUrl && initialUrl !== url) {
@@ -30,8 +51,9 @@ export default function BrowserTab({ id, initialUrl }: BrowserTabProps) {
 
   const handleNavigate = (e: React.FormEvent) => {
     e.preventDefault();
-    let finalUrl = inputUrl;
-    if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
+    let finalUrl = inputUrl.trim().replace(/^"(.*)"$/, '$1');
+    if (DRIVE_PATH.test(finalUrl)) finalUrl = toFileUrl(finalUrl);
+    else if (!/^(?:https?|file):\/\//i.test(finalUrl)) {
       finalUrl = `http://${finalUrl}`;
     }
     setUrl(finalUrl);
@@ -75,7 +97,7 @@ export default function BrowserTab({ id, initialUrl }: BrowserTabProps) {
         </form>
 
         <button
-          onClick={() => window.open(url, '_blank')}
+          onClick={() => void invoke('open_url', { url }).catch(() => window.open(url, '_blank'))}
           className="p-1.5 rounded-md text-white/40 hover:text-white hover:bg-white/5 transition-colors"
           title="Open in System Browser"
         >
@@ -87,7 +109,7 @@ export default function BrowserTab({ id, initialUrl }: BrowserTabProps) {
       <div className="flex-1 relative bg-white">
         <iframe
           ref={iframeRef}
-          src={url}
+          src={src}
           className="absolute inset-0 w-full h-full border-none"
         />
 

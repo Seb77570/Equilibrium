@@ -1,5 +1,7 @@
 import type { Terminal, ILink, ILinkHandler, ILinkProvider } from '@xterm/xterm';
 import { invoke } from '@tauri-apps/api/core';
+import { useWorkspaceStore } from '@/app/store/workspaceStore';
+import { openInEquilibrium } from '@/lib/links';
 
 // Links in the terminal open on Ctrl + click, in the default browser.
 //
@@ -14,7 +16,9 @@ import { invoke } from '@tauri-apps/api/core';
 // Ctrl is required because a plain click already means something in a
 // terminal: focus, selection, or a click sent to the running program.
 
-const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+// Web addresses, and local files (file:///C:/…) — those open in a browser
+// tab of the terminal's own workspace (local_files.rs serves them).
+const URL_RE = /\b(?:https?:\/\/|file:\/\/\/)[^\s<>"'`]+/gi;
 const TRAILING = /[.,;:!?)\]}'"»]+$/;
 const HINT = 'Ctrl + click to open the link';
 // A wrapped line longer than this is not a line someone reads a URL from.
@@ -29,8 +33,15 @@ export function findUrls(text: string): { url: string; start: number; end: numbe
   });
 }
 
-function open(event: MouseEvent, url: string): void {
+function open(event: MouseEvent, url: string, tabId?: string): void {
   if (!(event.ctrlKey || event.metaKey)) return;
+  if (/^file:\/\/\/[a-z]:[\\/]\S*$/i.test(url)) {
+    const w = tabId ? useWorkspaceStore.getState().workspaces.find((x) => x.allTabs[tabId]) : undefined;
+    if (w) {
+      openInEquilibrium(url, { workspaceId: w.id }).catch((err) => console.error('open file failed:', err));
+      return;
+    }
+  }
   // Terminal text is not ours: only ever hand a web address to the system.
   if (!/^https?:\/\/\S+$/i.test(url)) return;
   invoke('open_url', { url }).catch((err) => console.error('open link failed:', err));
@@ -40,15 +51,15 @@ function hint(term: Terminal, on: boolean): void {
   if (term.element) term.element.title = on ? HINT : '';
 }
 
-export function terminalLinkHandler(getTerm: () => Terminal | undefined): ILinkHandler {
+export function terminalLinkHandler(getTerm: () => Terminal | undefined, tabId?: string): ILinkHandler {
   return {
-    activate: (event, uri) => open(event, uri),
+    activate: (event, uri) => open(event, uri, tabId),
     hover: () => { const t = getTerm(); if (t) hint(t, true); },
     leave: () => { const t = getTerm(); if (t) hint(t, false); },
   };
 }
 
-export function urlLinkProvider(term: Terminal): ILinkProvider {
+export function urlLinkProvider(term: Terminal, tabId?: string): ILinkProvider {
   return {
     provideLinks(lineNumber, callback) {
       const buf = term.buffer.active;
@@ -84,7 +95,7 @@ export function urlLinkProvider(term: Terminal): ILinkProvider {
         links.push({
           text: url,
           range: { start: { x: a.x, y: a.y }, end: { x: b.x + b.w - 1, y: b.y } },
-          activate: (event, linkText) => open(event, linkText),
+          activate: (event, linkText) => open(event, linkText, tabId),
           hover: () => hint(term, true),
           leave: () => hint(term, false),
         });

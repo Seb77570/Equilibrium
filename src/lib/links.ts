@@ -4,7 +4,7 @@ import { useWorkspaceStore, TabConfig } from '@/app/store/workspaceStore';
 // Links typed into to-dos and notes: full http(s) URLs and bare `www.` hosts.
 // Trailing punctuation is dropped so "see https://x.com." links x.com, not
 // "x.com." — sentences end with a dot far more often than URLs do.
-const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"'`]+/gi;
+const URL_RE = /\b(?:https?:\/\/|www\.|file:\/\/\/)[^\s<>"'`]+/gi;
 const TRAILING = /[.,;:!?)\]}'"»]+$/;
 
 export type LinkSegment = { text: string; url?: string };
@@ -14,7 +14,7 @@ export type LinkSegment = { text: string; url?: string };
 export type LinkTarget = { workspaceId: string } | { projectPath: string };
 
 export function normalizeUrl(raw: string): string {
-  return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  return /^(?:https?|file):\/\//i.test(raw) ? raw : `https://${raw}`;
 }
 
 /** Inbox items belong to no project, so there is no workspace to open in. */
@@ -62,6 +62,11 @@ export function findLinks(text: string): { url: string; start: number; end: numb
 }
 
 function hostOf(href: string): string {
+  // A local file: its name.
+  if (/^file:/i.test(href)) {
+    const name = href.split(/[\\/]/).pop() || href;
+    try { return decodeURIComponent(name); } catch { return name; }
+  }
   try {
     return new URL(href).host || href;
   } catch {

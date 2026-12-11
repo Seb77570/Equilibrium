@@ -542,7 +542,8 @@ pub async fn open_url(url: String) -> Result<(), String> {
         // `cmd /c start`, an `&` in the address (any URL with two parameters)
         // cut it short and ran the rest as a command.
         let lower = url.to_ascii_lowercase();
-        if lower.starts_with("http://") || lower.starts_with("https://") {
+        // Local files (file:///) too: never through `cmd /c start`.
+        if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file:///") {
             if url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"') {
                 return Err("invalid address".into());
             }

@@ -76,7 +76,7 @@ export function getOrCreateTerminalEntry(id: string): TerminalEntry {
     // addon throws at runtime (tsc cannot see it — it is a runtime guard).
     allowProposedApi: true,
     // Ctrl + click on a link opens it in the browser (see terminalLinks.ts).
-    linkHandler: terminalLinkHandler(() => registry.get(id)?.term),
+    linkHandler: terminalLinkHandler(() => registry.get(id)?.term, id),
     theme: {
       background: '#0f1016',
       foreground: '#d4d4d4',
@@ -88,7 +88,7 @@ export function getOrCreateTerminalEntry(id: string): TerminalEntry {
   const { FitAddon } = require('@xterm/addon-fit') as typeof import('@xterm/addon-fit');
   const fitAddon: FitAddon = new FitAddon();
   term.loadAddon(fitAddon);
-  term.registerLinkProvider(urlLinkProvider(term));
+  term.registerLinkProvider(urlLinkProvider(term, id));
 
   // Character widths must match Windows ConPTY's, or the screen corrupts.
   // xterm defaults to Unicode 6, where modern emoji (🟢 🔒 💰 …) are ONE cell;

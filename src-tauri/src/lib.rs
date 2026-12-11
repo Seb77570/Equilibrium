@@ -14,6 +14,7 @@ mod data_backup;
 
 #[cfg(not(debug_assertions))]
 mod static_server;
+mod local_files;
 
 use tauri::Manager;
 
@@ -136,6 +137,7 @@ pub fn run() {
             remote::remote_configure,
             quota::claude_quota_read,
             app_windows::open_new_window,
+            local_files::local_file_url,
             app_windows::claim_tabs,
             app_windows::tab_owners
         ])
