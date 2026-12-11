@@ -2,6 +2,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { RefreshCw, ExternalLink, Shield } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { useWorkspaceStore } from '@/app/store/workspaceStore';
 
 // A local file (file:///C:/…, or a pasted C:\… path) can't load in the
 // iframe as is: local_files.rs serves it over http, at an address that
@@ -57,6 +58,8 @@ export default function BrowserTab({ id, initialUrl }: BrowserTabProps) {
       finalUrl = `http://${finalUrl}`;
     }
     setUrl(finalUrl);
+    // The last address typed is the one the tab reopens on.
+    useWorkspaceStore.getState().setTabUrl(id, finalUrl);
   };
 
   const handleReload = () => {

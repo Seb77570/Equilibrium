@@ -97,6 +97,8 @@ interface WorkspaceState {
   addTab: (workspaceId: string, tab: TabConfig, paneId?: string) => void;
   removeTab: (workspaceId: string, tabId: string) => void;
   renameTab: (workspaceId: string, tabId: string, newTitle: string) => void;
+  /** A browser tab's address, kept so the tab reopens there. */
+  setTabUrl: (tabId: string, url: string) => void;
   setTabColor: (workspaceId: string, tabId: string, color: TabColor) => void;
   setTabFontSize: (tabId: string, size: number) => void;
   setActiveTab: (workspaceId: string, tabId: string, paneId: string) => void;
@@ -363,6 +365,13 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
     }));
   },
 
+  setTabUrl: (tabId, url) => set((state) => ({
+    workspaces: state.workspaces.map((w) =>
+      w.allTabs[tabId] && w.allTabs[tabId].url !== url
+        ? { ...w, allTabs: { ...w.allTabs, [tabId]: { ...w.allTabs[tabId], url } } }
+        : w
+    ),
+  })),
   renameTab: (workspaceId, tabId, newTitle) => set((state) => ({
     workspaces: state.workspaces.map((w) => {
       if (w.id !== workspaceId) return w;
