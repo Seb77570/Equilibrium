@@ -227,6 +227,24 @@ const removeTabFromLayout = (node: LayoutNode, tabId: string): boolean => {
 // - if a split ends up with one child, replace it with that child
 // - re-normalize sizes when children are removed
 // Returns the compacted node (or null if it should be removed entirely).
+/** The layout without ids that are not tabs of the workspace (left by a
+ *  text drag once taken for a tab drag), then compacted. */
+const pruneUnknownTabs = (w: Workspace): Workspace => {
+  const known = (id: string) => !!w.allTabs[id];
+  let changed = false;
+  const prune = (node: LayoutNode): LayoutNode => {
+    if (node.type !== 'pane') return { ...node, children: node.children.map(prune) };
+    const tabIds = node.tabIds.filter(known);
+    if (tabIds.length === node.tabIds.length) return node;
+    changed = true;
+    const activeTabId = node.activeTabId && known(node.activeTabId) ? node.activeTabId : tabIds[0] ?? null;
+    return { ...node, tabIds, activeTabId };
+  };
+  const pruned = prune(w.layout);
+  if (!changed) return w;
+  return { ...w, layout: compactLayout(pruned) ?? pruned };
+};
+
 const compactLayout = (node: LayoutNode): LayoutNode | null => {
   if (node.type === 'pane') {
     return node.tabIds.length === 0 ? null : node;
@@ -428,6 +446,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
   splitPane: (workspaceId, paneId, tabId, direction, side) => set((state) => ({
     workspaces: state.workspaces.map((w) => {
       if (w.id !== workspaceId) return w;
+      if (!w.allTabs[tabId]) return w; // not a tab of ours (dragged text, a file name…)
 
       // Reject no-op: dragging the only tab of a single-tab pane onto its own
       // edge would just create an empty source pane that gets cleaned up,
@@ -485,6 +504,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
   moveTab: (workspaceId, tabId, targetPaneId) => set((state) => ({
     workspaces: state.workspaces.map((w) => {
       if (w.id !== workspaceId) return w;
+      if (!w.allTabs[tabId]) return w;
 
       const newLayout = JSON.parse(JSON.stringify(w.layout));
 
@@ -623,6 +643,14 @@ export const useWorkspaceStore = create<WorkspaceState>()(persist((set, get) => 
   // carried the environment (" · PS", " · WSL", "Workspace · PS"); strip it,
   // move any leftover WSL terminal to PowerShell, and drop the per-tab
   // environment field.
+  // Layouts saved with a stray empty half (see pruneUnknownTabs) heal at load.
+  onRehydrateStorage: () => (state) => {
+    if (!state) return;
+    const workspaces = state.workspaces.map(pruneUnknownTabs);
+    if (workspaces.some((w, i) => w !== state.workspaces[i])) {
+      setTimeout(() => useWorkspaceStore.setState({ workspaces }), 0);
+    }
+  },
   migrate: (persisted, version) => {
     const state = persisted as
       | {

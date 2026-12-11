@@ -136,8 +136,10 @@ export default function TabPane({ paneId, tabIds, activeTabId, workspaceId, meta
   // ── Overlay activation via document dragstart/dragend ──────────────────────
   // Using direct DOM style mutation (not setState) so the toggle is instant.
   useEffect(() => {
+    // Only for a tab being dragged: selected text dragged by mistake used to
+    // land here too and split the pane, around an empty half.
     const show = () => {
-      if (overlayRef.current) overlayRef.current.style.pointerEvents = 'auto';
+      if (draggingTab && overlayRef.current) overlayRef.current.style.pointerEvents = 'auto';
     };
     const hide = () => {
       if (overlayRef.current) overlayRef.current.style.pointerEvents = 'none';
@@ -172,6 +174,7 @@ export default function TabPane({ paneId, tabIds, activeTabId, workspaceId, meta
   };
 
   const handleDragOver = (e: React.DragEvent) => {
+    if (!draggingTab) return; // not a tab: refuse the drop
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     setDropZone(calcZone(e));
@@ -181,10 +184,10 @@ export default function TabPane({ paneId, tabIds, activeTabId, workspaceId, meta
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
-    const tabId = e.dataTransfer.getData('text/plain');
+    const tabId = draggingTab?.id;
     const zone = calcZone(e); // recalculate at drop point
     setDropZone(null);
-    if (!tabId || !zone) return;
+    if (!tabId || !allTabs[tabId] || !zone) return;
 
     if (zone === 'center')  moveTab(workspaceId, tabId, paneId);
     if (zone === 'left')    splitPane(workspaceId, paneId, tabId, 'horizontal', 'before');
