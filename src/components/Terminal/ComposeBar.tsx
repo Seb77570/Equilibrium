@@ -75,15 +75,24 @@ export default function ComposeBar({ tabId }: { tabId: string }) {
   }, [tabId, collapsed]);
 
   // Grow with the text up to a cap, then scroll inside.
+  //
+  // Measuring (height: auto) sends the box's scroll back to the top: past the
+  // cap, a new line (Shift+Enter, typing, a paste) was written out of sight
+  // under the bottom edge. The scroll is put back, and when the caret is on
+  // the last line the box follows it down.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const scroll = el.scrollTop;
     if (docked) {
       el.style.height = `${DOCKED_HEIGHT_PX}px`;
-      return;
+    } else {
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT_PX)}px`;
     }
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT_PX)}px`;
+    el.scrollTop = scroll;
+    const caretOnLastLine = !el.value.slice(el.selectionEnd).includes('\n');
+    if (document.activeElement === el && caretOnLastLine) el.scrollTop = el.scrollHeight;
   }, [value, collapsed, docked]);
 
   useEffect(() => {
