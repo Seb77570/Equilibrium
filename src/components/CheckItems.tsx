@@ -1,13 +1,14 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Check as Tick, ExternalLink, Pencil, Trash2, Undo2 } from 'lucide-react';
+import { Check as Tick, ExternalLink, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
 import {
   Check,
   CheckDraft,
   CheckEvery,
   EVERY_LABEL,
   EVERY_ORDER,
+  EVERY_SHORT,
   dueLabel,
   isDue,
   lastLabel,
@@ -16,34 +17,45 @@ import {
 import { LinkTarget, openInDefaultBrowser } from '@/lib/links';
 import { LinkText } from './LinkText';
 
-// The form and the row shared by the Checks page and the workspace panel.
+// The form and the row shared by the Checks page (wide: one table line per
+// check) and the workspace panel (compact: the same line with fewer columns).
 
-const FIELD =
-  'bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2 text-white/85 placeholder:text-white/25 outline-none focus:border-brand/50 transition-colors min-w-0';
+/** Columns of the page's table; its heading line uses the same ones.
+ *  tick · check · project · every · last · next · actions */
+export const TABLE_COLUMNS =
+  'grid items-center gap-x-3 px-3 grid-cols-[14px_minmax(120px,1fr)_130px_100px_84px_56px_64px]';
+// tick · check · link · every · next
+const PANEL_COLUMNS = 'grid items-start gap-x-1.5 px-3 grid-cols-[12px_minmax(0,1fr)_12px_18px_44px]';
 
-/** Without `projects`, the project is fixed (the workspace panel). */
+const FIELD = 'bg-transparent text-white/80 placeholder:text-white/25 outline-none min-w-0';
+const SELECT = `${FIELD} text-white/50 hover:text-white cursor-pointer [&>option]:bg-[#18181b]`;
+
+/** One line. In the panel a second one (link, rhythm) unfolds while it is in
+ *  use. Without `projects`, the project is fixed. */
 export function CheckForm({
   initial,
   projects,
   compact,
-  submitLabel,
   onSubmit,
   onCancel,
 }: {
   initial: CheckDraft;
   projects?: { name: string; path: string }[];
   compact?: boolean;
-  submitLabel: string;
   /** Resolves to false when nothing was saved: the form then keeps its text. */
   onSubmit: (draft: CheckDraft) => Promise<boolean>;
+  /** Given when editing an existing check. */
   onCancel?: () => void;
 }) {
+  const editing = !!onCancel;
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const [focused, setFocused] = useState(false);
   const change = (c: Partial<CheckDraft>) => setDraft((d) => ({ ...d, ...c }));
+  const ready = !busy && !!draft.text.trim();
 
   const submit = async () => {
-    if (busy || !draft.text.trim()) return;
+    if (!ready) return;
     setBusy(true);
     const ok = await onSubmit(draft);
     setBusy(false);
@@ -51,60 +63,83 @@ export function CheckForm({
     if (ok) change({ text: '', url: '' });
   };
 
-  const size = compact ? 'text-[11px]' : 'text-sm';
-  return (
-    <form
-      onSubmit={(e) => { e.preventDefault(); void submit(); }}
-      onKeyDown={(e) => { if (e.key === 'Escape') onCancel?.(); }}
-      className={`flex flex-col gap-2 w-full ${size}`}
-    >
-      <input
-        value={draft.text}
-        onChange={(e) => change({ text: e.target.value })}
-        placeholder="What to check, e.g. Supabase bill and errors"
-        aria-label="What to check"
-        className={FIELD}
-      />
+  const text = (
+    <input
+      value={draft.text}
+      onChange={(e) => change({ text: e.target.value })}
+      autoFocus={editing}
+      placeholder="Add a check…"
+      aria-label="What to check"
+      className={`${FIELD} flex-1`}
+    />
+  );
+  const options = (
+    <>
       <input
         value={draft.url}
         onChange={(e) => change({ url: e.target.value })}
-        placeholder="Link to the page (optional)"
+        placeholder="Link (optional)"
         aria-label="Link"
-        className={FIELD}
+        className={`${FIELD} ${compact ? 'flex-1' : 'w-40'}`}
       />
-      <div className="flex flex-wrap items-center gap-2">
-        {projects && (
-          <select
-            value={draft.project_path}
-            onChange={(e) => change({ project_path: e.target.value })}
-            aria-label="Project"
-            className={`${FIELD} flex-1 [&>option]:bg-[#18181b]`}
-          >
-            <option value="">General</option>
-            {projects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
-          </select>
-        )}
+      {projects && (
         <select
-          value={draft.every}
-          onChange={(e) => change({ every: e.target.value as CheckEvery })}
-          aria-label="How often"
-          className={`${FIELD} flex-1 [&>option]:bg-[#18181b]`}
+          value={draft.project_path}
+          onChange={(e) => change({ project_path: e.target.value })}
+          aria-label="Project"
+          className={`${SELECT} w-32`}
         >
-          {EVERY_ORDER.map((k) => <option key={k} value={k}>{EVERY_LABEL[k]}</option>)}
+          <option value="">General</option>
+          {projects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
         </select>
-        {onCancel && (
-          <button type="button" onClick={onCancel} className="px-3 py-2 text-white/40 hover:text-white transition-colors">
-            Cancel
-          </button>
-        )}
-        <button
-          type="submit"
-          disabled={busy || !draft.text.trim()}
-          className="px-4 py-2 rounded-lg bg-brand/20 hover:bg-brand/30 border border-brand/40 text-brand-light font-semibold transition-colors disabled:opacity-40 disabled:pointer-events-none"
-        >
-          {submitLabel}
-        </button>
-      </div>
+      )}
+      <select
+        value={draft.every}
+        onChange={(e) => change({ every: e.target.value as CheckEvery })}
+        aria-label="How often"
+        className={SELECT}
+      >
+        {EVERY_ORDER.map((k) => <option key={k} value={k}>{EVERY_LABEL[k]}</option>)}
+      </select>
+      <button
+        type="submit"
+        disabled={!ready}
+        className="shrink-0 font-semibold text-brand hover:text-brand-light transition-colors disabled:text-white/20"
+      >
+        {editing ? 'Save' : 'Add'}
+      </button>
+    </>
+  );
+
+  const box = 'bg-white/[0.03] border border-white/5 rounded-md focus-within:border-brand/40 transition-colors';
+  return (
+    <form
+      onSubmit={(e) => { e.preventDefault(); void submit(); }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        if (onCancel) onCancel();
+        else change({ text: '', url: '' });
+      }}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false); }}
+    >
+      {compact ? (
+        <div className={`${box} text-[11px]`}>
+          <div className="flex items-center gap-2 px-2 py-1.5">
+            {!editing && <Plus size={12} className="text-white/25 shrink-0" />}
+            {text}
+          </div>
+          {(editing || focused || !!draft.text || !!draft.url) && (
+            <div className="flex items-center gap-2 px-2 py-1.5 border-t border-white/5">{options}</div>
+          )}
+        </div>
+      ) : (
+        <div className={`${box} flex items-center gap-3 px-3 py-2 text-[13px]`}>
+          {!editing && <Plus size={14} className="text-white/25 shrink-0" />}
+          {text}
+          {options}
+        </div>
+      )}
     </form>
   );
 }
@@ -118,12 +153,12 @@ export function CheckRow({
 }: {
   check: Check;
   projects?: { name: string; path: string }[];
-  /** Shown on the row when the list mixes projects. */
+  /** The page's Project column. */
   projectName?: string;
   target: LinkTarget;
   compact?: boolean;
 }) {
-  const { edit, setChecked, remove } = useCheckStore.getState();
+  const { edit, remove } = useCheckStore.getState();
   const now = useCheckStore((s) => s.now);
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -135,12 +170,11 @@ export function CheckRow({
 
   if (editing) {
     return (
-      <div className={compact ? 'p-2' : 'p-4'}>
+      <div className={compact ? 'px-2 py-1' : 'p-1'}>
         <CheckForm
           initial={check}
           projects={projects}
           compact={compact}
-          submitLabel="Save"
           onSubmit={async (d) => {
             const ok = await edit(check.id, d);
             if (ok) setEditing(false);
@@ -153,61 +187,88 @@ export function CheckRow({
   }
 
   const due = isDue(check, now);
-  const icon = compact ? 12 : 14;
-  const dueText = dueLabel(check, now);
-  const quiet = 'p-1 text-white/25 hover:text-white transition-colors';
-
-  return (
-    <div className={`group flex gap-3 ${compact ? 'flex-col px-3 py-2.5 gap-2' : 'items-center px-4 py-3'}`}>
-      <div className="flex-1 min-w-0">
-        <div className={`flex items-start gap-2 text-white/85 ${compact ? 'text-[11px]' : 'text-sm'}`}>
-          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${compact ? 'mt-[5px]' : 'mt-[7px]'} ${due ? 'bg-amber-400' : 'bg-white/15'}`} />
-          <span className="min-w-0 break-words"><LinkText text={check.text} target={target} /></span>
-        </div>
-        <div className={`mt-1 pl-3.5 text-white/40 ${compact ? 'text-[10px]' : 'text-xs'}`}>
-          {projectName && <>{projectName} · </>}
-          {EVERY_LABEL[check.every] ?? check.every} · {lastLabel(check, now)}
-          {dueText && <> · <span className={due ? 'text-amber-400' : ''}>{dueText}</span></>}
-        </div>
-      </div>
-      <div className={`flex items-center gap-1.5 shrink-0 ${compact ? 'pl-3.5 text-[10px]' : 'text-xs'}`}>
-        {check.url && (
-          // The user's own browser: that is where these accounts are signed in.
-          <button
-            onClick={() => void openInDefaultBrowser(check.url).catch((e) => useCheckStore.setState({ error: String(e) }))}
-            title={check.url}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-white/70 hover:text-white transition-colors"
-          >
-            <ExternalLink size={icon} /> Open
-          </button>
-        )}
-        <CheckedButton check={check} due={due} icon={icon} setChecked={setChecked} />
-        <button onClick={() => setEditing(true)} title="Edit" className={quiet}><Pencil size={icon} /></button>
-        <button
-          onClick={() => (confirming ? void remove(check.id) : setConfirming(true))}
-          title={confirming ? 'Click again to delete' : 'Delete'}
-          className={confirming ? 'px-1.5 py-1 text-red-400 font-semibold' : `${quiet} hover:text-red-400`}
-        >
-          {confirming ? 'Delete?' : <Trash2 size={icon} />}
+  const icon = compact ? 11 : 13;
+  const every = EVERY_LABEL[check.every] ?? check.every;
+  const next = (
+    <span className={`text-right tabular-nums whitespace-nowrap ${due ? 'text-amber-400' : 'text-white/35'}`}>
+      {dueLabel(check, now)}
+    </span>
+  );
+  const open = check.url ? (
+    // The user's own browser: that is where these accounts are signed in.
+    <button
+      onClick={() => void openInDefaultBrowser(check.url).catch((e) => useCheckStore.setState({ error: String(e) }))}
+      title={`Open ${check.url}`}
+      className="text-white/40 hover:text-brand transition-colors"
+    >
+      <ExternalLink size={icon} />
+    </button>
+  ) : <span />;
+  const actions = (
+    <>
+      {!confirming && (
+        <button onClick={() => setEditing(true)} title="Edit" className="text-white/40 hover:text-white transition-colors">
+          <Pencil size={icon} />
         </button>
+      )}
+      <button
+        onClick={() => (confirming ? void remove(check.id) : setConfirming(true))}
+        title={confirming ? 'Click again to delete' : 'Delete'}
+        className={confirming ? 'text-[10px] font-semibold text-red-400' : 'text-white/40 hover:text-red-400 transition-colors'}
+      >
+        {confirming ? 'Delete?' : <Trash2 size={icon} />}
+      </button>
+    </>
+  );
+  // Out of sight until the row is pointed at (or reached with the keyboard).
+  const onHover = confirming
+    ? ''
+    : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto';
+
+  if (compact) {
+    return (
+      <div
+        title={`${every} · last checked: ${lastLabel(check, now).toLowerCase()}`}
+        className={`group relative ${PANEL_COLUMNS} py-1 text-[11px] leading-4 hover:bg-[#1b1c21]`}
+      >
+        <TickBox check={check} due={due} size={12} />
+        <span className={`line-clamp-2 break-words ${due ? 'text-white/85' : 'text-white/50'}`}>
+          <LinkText text={check.text} target={target} />
+        </span>
+        <span className="mt-[2px] flex">{open}</span>
+        <span className="text-right text-white/30">{EVERY_SHORT[check.every] ?? ''}</span>
+        {next}
+        {/* Over the last two columns, so nothing moves on hover. */}
+        <span className={`absolute right-3 top-0 h-6 pl-2 flex items-center gap-2 bg-[#1b1c21] ${onHover}`}>{actions}</span>
       </div>
+    );
+  }
+  return (
+    <div className={`group ${TABLE_COLUMNS} min-h-[32px] py-1 text-[13px] hover:bg-white/[0.03]`}>
+      <TickBox check={check} due={due} size={14} />
+      <span className={`break-words ${due ? 'text-white/90' : 'text-white/55'}`}>
+        <LinkText text={check.text} target={target} />
+      </span>
+      <span className="truncate text-xs text-white/45" title={projectName}>{projectName}</span>
+      <span className="truncate text-xs text-white/35">{every}</span>
+      <span className="truncate text-xs text-white/35">{lastLabel(check, now)}</span>
+      <span className="text-xs text-right">{next}</span>
+      <span className="flex items-center justify-end gap-2.5">
+        {!confirming && open}
+        <span className={`flex items-center gap-2.5 ${onHover}`}>{actions}</span>
+      </span>
     </div>
   );
 }
 
 // Ticking moves the row to another group, which remounts it: the previous date
-// is kept here, outside the component, so "Undo" survives the move.
+// is kept here, outside the component, so the undo survives the move.
 const previous = new Map<string, { before: number | null; at: number }>();
 const UNDO_MS = 8000;
 
-function CheckedButton({
-  check, due, icon, setChecked,
-}: {
-  check: Check;
-  due: boolean;
-  icon: number;
-  setChecked: (id: string, at: number | null) => Promise<boolean>;
-}) {
+/** Tick = "I just checked it". For a few seconds the box is an undo. */
+function TickBox({ check, due, size }: { check: Check; due: boolean; size: number }) {
+  const { setChecked } = useCheckStore.getState();
   const [, refresh] = useState(0);
   const last = previous.get(check.id);
   const left = last && last.at === check.last_checked_ms ? last.at + UNDO_MS - Date.now() : 0;
@@ -222,9 +283,11 @@ function CheckedButton({
     return (
       <button
         onClick={() => { previous.delete(check.id); void setChecked(check.id, last.before); }}
-        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-white/10 text-white/60 hover:text-white transition-colors"
+        title="Undo"
+        aria-label="Undo"
+        className="mt-px self-center text-emerald-400 hover:text-white transition-colors"
       >
-        <Undo2 size={icon} /> Undo
+        <Undo2 size={size} />
       </button>
     );
   }
@@ -235,14 +298,14 @@ function CheckedButton({
         previous.set(check.id, { before: check.last_checked_ms, at });
         void setChecked(check.id, at);
       }}
-      title="I just checked it: restart the countdown"
-      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border transition-colors ${
-        due
-          ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
-          : 'bg-white/5 hover:bg-white/10 border-white/10 text-white/50 hover:text-white'
+      title="Checked: restart the countdown"
+      aria-label="Checked"
+      style={{ width: size, height: size }}
+      className={`group/tick mt-[2px] flex items-center justify-center rounded-[3px] border transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 ${
+        due ? 'border-amber-400/70' : 'border-white/20'
       }`}
     >
-      <Tick size={icon} /> Checked
+      <Tick size={size - 3} strokeWidth={3} className="text-emerald-300 opacity-0 group-hover/tick:opacity-100" />
     </button>
   );
 }

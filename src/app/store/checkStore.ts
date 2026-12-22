@@ -20,6 +20,11 @@ export const EVERY_LABEL: Record<CheckEvery, string> = {
   none: 'No reminder',
 };
 
+/** The same, for a narrow column. */
+export const EVERY_SHORT: Record<CheckEvery, string> = {
+  day: '1d', week: '1w', '2weeks': '2w', month: '1m', quarter: '3m', none: '–',
+};
+
 export interface Check {
   id: string;
   /** Registry path of the owning project, '' = general. */
@@ -73,19 +78,29 @@ function dayDiff(ms: number, now: number): number {
 }
 
 export function lastLabel(c: Check, now: number): string {
-  if (c.last_checked_ms == null) return 'Never checked';
+  if (c.last_checked_ms == null) return 'Never';
   const n = -dayDiff(c.last_checked_ms, now);
-  return n <= 0 ? 'Checked today' : n === 1 ? 'Checked yesterday' : `Checked ${n} days ago`;
+  return n <= 0 ? 'Today' : n === 1 ? 'Yesterday' : `${n} days ago`;
 }
 
+/** Short enough for a narrow column: "3d late", "today", "in 7d". */
 export function dueLabel(c: Check, now: number): string {
   const due = dueDay(c);
-  if (due === null) return '';
+  if (due === null) return '–';
   // Never checked: nothing is late yet, it is simply waiting for its first time.
-  if (c.last_checked_ms == null) return 'to check';
+  if (c.last_checked_ms == null) return 'to do';
   const n = dayDiff(due, now);
-  if (n < 0) return n === -1 ? '1 day late' : `${-n} days late`;
-  return n === 0 ? 'due today' : n === 1 ? 'next tomorrow' : `next in ${n} days`;
+  return n < 0 ? `${-n}d late` : n === 0 ? 'today' : `in ${n}d`;
+}
+
+/** The three groups both lists show, in order. */
+export function groupChecks(list: Check[], now: number): { title: string; due: boolean; items: Check[] }[] {
+  const sorted = sortChecks(list);
+  return [
+    { title: 'To check', due: true, items: sorted.filter((c) => isDue(c, now)) },
+    { title: 'Later', due: false, items: sorted.filter((c) => c.every !== 'none' && !isDue(c, now)) },
+    { title: 'No reminder', due: false, items: sorted.filter((c) => c.every === 'none') },
+  ].filter((g) => g.items.length > 0);
 }
 
 /** Soonest due first; checks without a rhythm last. */

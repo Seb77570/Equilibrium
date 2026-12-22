@@ -1,7 +1,7 @@
 'use client';
 
 import { SearchCheck, X } from 'lucide-react';
-import { isDue, sortChecks, useChecks, useCheckStore } from '@/app/store/checkStore';
+import { groupChecks, isDue, useChecks, useCheckStore } from '@/app/store/checkStore';
 import { CheckForm, CheckRow } from '../CheckItems';
 
 // This project's checks, docked beside the terminal like the to-do list.
@@ -19,7 +19,7 @@ export default function WorkspaceChecks({
   const error = useCheckStore((s) => s.error);
   const now = useCheckStore((s) => s.now);
   const add = useCheckStore((s) => s.add);
-  const mine = sortChecks(checks.filter((c) => c.project_path === projectPath));
+  const mine = checks.filter((c) => c.project_path === projectPath);
   const due = mine.filter((c) => isDue(c, now)).length;
   const projectName = projectPath.split(/[\\/]/).filter(Boolean).pop() ?? 'Project';
 
@@ -41,14 +41,18 @@ export default function WorkspaceChecks({
             key={projectPath}
             initial={{ project_path: projectPath, text: '', url: '', every: 'week' }}
             compact
-            submitLabel="Add"
             onSubmit={add}
           />
         </div>
         {error && <p className="px-3 py-2 text-[11px] text-red-400 break-words">{error}</p>}
-        <div className="divide-y divide-white/5">
-          {mine.map((c) => <CheckRow key={c.id} check={c} target={{ workspaceId }} compact />)}
-        </div>
+        {groupChecks(mine, now).map((g) => (
+          <section key={g.title} className="pb-1">
+            <h3 className={`px-3 pt-2 pb-1 text-[9px] font-bold uppercase tracking-[0.18em] ${g.due ? 'text-amber-400' : 'text-white/35'}`}>
+              {g.title} <span className="tabular-nums opacity-60">{g.items.length}</span>
+            </h3>
+            {g.items.map((c) => <CheckRow key={c.id} check={c} target={{ workspaceId }} compact />)}
+          </section>
+        ))}
         {mine.length === 0 && (
           <p className="px-3 py-4 text-[11px] text-white/25">Nothing to check for this project yet.</p>
         )}

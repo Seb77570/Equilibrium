@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { SearchCheck } from 'lucide-react';
-import { Check, isDue, sortChecks, useChecks, useCheckStore } from '@/app/store/checkStore';
+import { groupChecks, useChecks, useCheckStore } from '@/app/store/checkStore';
 import { useWorkspaceStore } from '@/app/store/workspaceStore';
-import { CheckForm, CheckRow } from './CheckItems';
+import { CheckForm, CheckRow, TABLE_COLUMNS } from './CheckItems';
 
 interface Project {
   name: string;
@@ -34,41 +34,14 @@ export default function ChecksView() {
     void useCheckStore.getState().load();
   }, [visible]);
 
-  const { due, later, free } = useMemo(() => {
-    const sorted = sortChecks(checks);
-    return {
-      due: sorted.filter((c) => isDue(c, now)),
-      later: sorted.filter((c) => c.every !== 'none' && !isDue(c, now)),
-      free: sorted.filter((c) => c.every === 'none'),
-    };
-  }, [checks, now]);
+  const groups = groupChecks(checks, now);
 
   const nameOf = (path: string) =>
     !path ? 'General' : projects.find((p) => p.path === path)?.name ?? path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
-  const group = (title: string, list: Check[], accent = 'text-white/30') =>
-    list.length > 0 && (
-      <section className="mb-8">
-        <h2 className={`mb-2 px-1 text-[11px] font-bold uppercase tracking-[0.18em] ${accent}`}>
-          {title} <span className="tabular-nums opacity-60">{list.length}</span>
-        </h2>
-        <div className="border border-line rounded-2xl bg-surface divide-y divide-line-soft">
-          {list.map((c) => (
-            <CheckRow
-              key={c.id}
-              check={c}
-              projects={projects}
-              projectName={nameOf(c.project_path)}
-              target={{ projectPath: c.project_path }}
-            />
-          ))}
-        </div>
-      </section>
-    );
-
   return (
-    <div className="max-w-4xl mx-auto">
-      <header className="mb-8 flex items-center gap-4">
+    <div className="max-w-5xl mx-auto">
+      <header className="mb-6 flex items-center gap-4">
         <div className="p-3 bg-brand/10 text-brand rounded-2xl">
           <SearchCheck size={28} />
         </div>
@@ -82,24 +55,47 @@ export default function ChecksView() {
 
       {error && <p className="mb-4 text-sm text-red-400 break-words">{error}</p>}
 
-      <div className="mb-8 border border-line rounded-2xl bg-surface p-4">
-        <CheckForm
-          initial={{ project_path: '', text: '', url: '', every: 'week' }}
-          projects={projects}
-          submitLabel="Add"
-          onSubmit={add}
-        />
-      </div>
-
-      {group('To check now', due, 'text-amber-400')}
-      {group('Later', later)}
-      {group('No reminder', free)}
-      {loaded && !error && checks.length === 0 && (
-        <div className="border border-dashed border-line rounded-2xl py-16 text-center">
-          <p className="text-white/30 text-sm">Nothing to check yet.</p>
-          <p className="text-white/20 text-xs mt-1">Add the first one above.</p>
+      <div className="border border-line rounded-xl bg-surface overflow-hidden">
+        <div className="p-2 border-b border-line">
+          <CheckForm
+            initial={{ project_path: '', text: '', url: '', every: 'week' }}
+            projects={projects}
+            onSubmit={add}
+          />
         </div>
-      )}
+        {groups.length > 0 && (
+          <div className={`${TABLE_COLUMNS} py-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/25`}>
+            <span />
+            <span>Check</span>
+            <span>Project</span>
+            <span>How often</span>
+            <span>Last</span>
+            <span className="text-right">Next</span>
+            <span />
+          </div>
+        )}
+        {groups.map((g) => (
+          <section key={g.title}>
+            <h2 className={`px-3 py-1 border-y border-line-soft bg-white/[0.02] text-[10px] font-bold uppercase tracking-[0.14em] ${g.due ? 'text-amber-400' : 'text-white/35'}`}>
+              {g.title} <span className="tabular-nums opacity-60">{g.items.length}</span>
+            </h2>
+            <div className="divide-y divide-line-soft">
+              {g.items.map((c) => (
+                <CheckRow
+                  key={c.id}
+                  check={c}
+                  projects={projects}
+                  projectName={nameOf(c.project_path)}
+                  target={{ projectPath: c.project_path }}
+                />
+              ))}
+            </div>
+          </section>
+        ))}
+        {loaded && !error && checks.length === 0 && (
+          <p className="py-10 text-center text-sm text-white/30">Nothing to check yet.</p>
+        )}
+      </div>
     </div>
   );
 }
