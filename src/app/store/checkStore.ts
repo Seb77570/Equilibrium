@@ -35,6 +35,8 @@ export interface Check {
   every: CheckEvery;
   created_ms: number;
   last_checked_ms: number | null;
+  /** The date last_checked_ms replaced: unticking puts it back. */
+  prev_checked_ms?: number | null;
 }
 
 /** What the add / edit form fills in. */
@@ -75,6 +77,21 @@ export function isDue(c: Check, now: number): boolean {
 /** Whole calendar days from today to `ms` (negative = past). */
 function dayDiff(ms: number, now: number): number {
   return Math.round((startOfDay(ms).getTime() - startOfDay(now).getTime()) / 86_400_000);
+}
+
+/** Ticked = up to date. The box empties by itself when the check comes due. */
+export function isTicked(c: Check, now: number): boolean {
+  return c.last_checked_ms != null && !isDue(c, now);
+}
+
+/** What ticking or unticking changes. */
+export function toggled(c: Check, now: number): Pick<Check, 'last_checked_ms' | 'prev_checked_ms'> {
+  if (!isTicked(c, now)) return { last_checked_ms: now, prev_checked_ms: c.last_checked_ms };
+  // Unticking always means "to check again": the date before is only put back
+  // if it is due (its rhythm may have been made longer since).
+  const before = c.prev_checked_ms ?? null;
+  const due = isDue({ ...c, last_checked_ms: before }, now);
+  return { last_checked_ms: due ? before : null, prev_checked_ms: null };
 }
 
 export function lastLabel(c: Check, now: number): string {
@@ -124,7 +141,7 @@ interface CheckState {
   /** All four resolve to false when nothing was saved. */
   add: (draft: CheckDraft) => Promise<boolean>;
   edit: (id: string, draft: CheckDraft) => Promise<boolean>;
-  setChecked: (id: string, at: number | null) => Promise<boolean>;
+  toggle: (id: string) => Promise<boolean>;
   remove: (id: string) => Promise<boolean>;
 }
 
@@ -187,7 +204,10 @@ export const useCheckStore = create<CheckState>((set, get) => {
       return d.text ? patch(id, d) : false;
     },
 
-    setChecked: (id, at) => patch(id, { last_checked_ms: at }),
+    toggle: async (id) => {
+      const c = get().checks.find((x) => x.id === id);
+      return c ? patch(id, toggled(c, Date.now())) : false;
+    },
 
     remove: (id) => write('check_delete', { id }, (l) => l.filter((c) => c.id !== id)),
   };

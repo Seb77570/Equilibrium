@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Check as Tick, ExternalLink, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
+import { Check as Tick, ExternalLink, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   Check,
   CheckDraft,
@@ -11,6 +11,7 @@ import {
   EVERY_SHORT,
   dueLabel,
   isDue,
+  isTicked,
   lastLabel,
   useCheckStore,
 } from '@/app/store/checkStore';
@@ -261,51 +262,28 @@ export function CheckRow({
   );
 }
 
-// Ticking moves the row to another group, which remounts it: the previous date
-// is kept here, outside the component, so the undo survives the move.
-const previous = new Map<string, { before: number | null; at: number }>();
-const UNDO_MS = 8000;
-
-/** Tick = "I just checked it". For a few seconds the box is an undo. */
+/** Ticked while the check is up to date; click either way at any time. */
 function TickBox({ check, due, size }: { check: Check; due: boolean; size: number }) {
-  const { setChecked } = useCheckStore.getState();
-  const [, refresh] = useState(0);
-  const last = previous.get(check.id);
-  const left = last && last.at === check.last_checked_ms ? last.at + UNDO_MS - Date.now() : 0;
-  const undoable = left > 0;
-  useEffect(() => {
-    if (!undoable) return;
-    const t = setTimeout(() => refresh((n) => n + 1), left);
-    return () => clearTimeout(t);
-  }, [undoable, left]);
-
-  if (undoable && last) {
-    return (
-      <button
-        onClick={() => { previous.delete(check.id); void setChecked(check.id, last.before); }}
-        title="Undo"
-        aria-label="Undo"
-        className="mt-px self-center text-emerald-400 hover:text-white transition-colors"
-      >
-        <Undo2 size={size} />
-      </button>
-    );
-  }
+  const ticked = useCheckStore((s) => isTicked(check, s.now));
   return (
     <button
-      onClick={() => {
-        const at = Date.now();
-        previous.set(check.id, { before: check.last_checked_ms, at });
-        void setChecked(check.id, at);
-      }}
-      title="Checked: restart the countdown"
+      role="checkbox"
+      aria-checked={ticked}
+      onClick={() => void useCheckStore.getState().toggle(check.id)}
+      title={ticked ? 'Up to date. Click to put it back in To check' : 'I just checked it'}
       aria-label="Checked"
       style={{ width: size, height: size }}
-      className={`group/tick mt-[2px] flex items-center justify-center rounded-[3px] border transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 ${
-        due ? 'border-amber-400/70' : 'border-white/20'
+      className={`group/tick mt-[2px] flex items-center justify-center rounded-[3px] border transition-colors ${
+        ticked
+          ? 'border-emerald-500 bg-emerald-500/80 hover:bg-emerald-500/40'
+          : `hover:border-emerald-400 hover:bg-emerald-500/20 ${due ? 'border-amber-400/70' : 'border-white/20'}`
       }`}
     >
-      <Tick size={size - 3} strokeWidth={3} className="text-emerald-300 opacity-0 group-hover/tick:opacity-100" />
+      <Tick
+        size={size - 3}
+        strokeWidth={3}
+        className={ticked ? 'text-white' : 'text-emerald-300 opacity-0 group-hover/tick:opacity-100'}
+      />
     </button>
   );
 }

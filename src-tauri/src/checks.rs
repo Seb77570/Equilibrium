@@ -29,6 +29,9 @@ pub struct Check {
     /// None = never checked yet.
     #[serde(default)]
     pub last_checked_ms: Option<u64>,
+    /// The date `last_checked_ms` replaced: unticking puts it back.
+    #[serde(default)]
+    pub prev_checked_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -124,6 +127,7 @@ mod tests {
         assert_eq!(s.checks[0].project_path, "");
         assert_eq!(s.checks[0].url, "");
         assert!(s.checks[0].last_checked_ms.is_none());
+        assert!(s.checks[0].prev_checked_ms.is_none());
     }
 
     #[test]
