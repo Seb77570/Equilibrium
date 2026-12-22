@@ -430,12 +430,32 @@ fn port_of(addr: &str) -> Option<u16> {
     addr.rsplit(':').next()?.parse::<u16>().ok()
 }
 
+/// One `netstat -ano` row → (port, pid) when it is a TCP socket in LISTENING
+/// state, IPv4 or IPv6. UDP rows (no state column) and connections are skipped.
+fn parse_listening_line(line: &str) -> Option<(u16, u32)> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    // TCP  <local>  <remote>  LISTENING  <pid>
+    if fields.len() < 5 {
+        return None;
+    }
+    let proto = fields[0];
+    if !proto.eq_ignore_ascii_case("TCP") && !proto.eq_ignore_ascii_case("TCPv6") {
+        return None;
+    }
+    if !fields[3].eq_ignore_ascii_case("LISTENING") {
+        return None;
+    }
+    Some((port_of(fields[1])?, fields[4].parse::<u32>().ok()?))
+}
+
 /// Every TCP port in LISTENING state, one entry per port (a server bound to
 /// both IPv4 and IPv6 shows up once).
 #[tauri::command]
 pub fn list_listening_ports() -> Result<Vec<ListeningPort>, String> {
     let mut cmd = Command::new("netstat");
-    cmd.args(["-ano", "-p", "TCP"]);
+    // No `-p TCP`: on Windows it lists IPv4 only, so a server bound to [::1]
+    // alone (Vite on "localhost") never showed up and its address stayed grey.
+    cmd.args(["-ano"]);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -450,16 +470,7 @@ pub fn list_listening_ports() -> Result<Vec<ListeningPort>, String> {
     // Keyed by port so the v4 and v6 rows of one server collapse into one.
     let mut found: HashMap<u16, ListeningPort> = HashMap::new();
     for line in text.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        // TCP  <local>  <remote>  LISTENING  <pid>
-        if fields.len() < 5 || !fields[0].eq_ignore_ascii_case("TCP") {
-            continue;
-        }
-        if !fields[3].eq_ignore_ascii_case("LISTENING") {
-            continue;
-        }
-        let Some(port) = port_of(fields[1]) else { continue };
-        let Ok(pid) = fields[4].parse::<u32>() else { continue };
+        let Some((port, pid)) = parse_listening_line(line) else { continue };
         let process = table.get(&pid).map(|(name, _)| name.clone()).unwrap_or_default();
         let kind = classify(&process, port, pid, own_pid);
         // Two passes: a cheap one on the process name and the port, then — only
@@ -662,6 +673,18 @@ mod tests {
         assert_eq!(port_of("[::]:5173"), Some(5173));
         assert_eq!(port_of("127.0.0.1:8000"), Some(8000));
         assert_eq!(port_of("not-an-address"), None);
+    }
+
+    #[test]
+    fn reads_listening_rows_ipv4_and_ipv6_only() {
+        // A server bound to [::1] only (Vite on "localhost").
+        assert_eq!(parse_listening_line("  TCP    [::1]:8082             [::]:0                 LISTENING       1234"), Some((8082, 1234)));
+        assert_eq!(parse_listening_line("  TCPv6  [::1]:8082             [::]:0                 LISTENING       1234"), Some((8082, 1234)));
+        assert_eq!(parse_listening_line("  TCP    0.0.0.0:3000           0.0.0.0:0              LISTENING       42"), Some((3000, 42)));
+        // Connections, UDP rows and headers are not listeners.
+        assert_eq!(parse_listening_line("  TCP    127.0.0.1:3000         127.0.0.1:50000        ESTABLISHED     42"), None);
+        assert_eq!(parse_listening_line("  UDP    [::1]:5353             *:*                                    1234"), None);
+        assert_eq!(parse_listening_line("  Proto  Local Address          Foreign Address        State           PID"), None);
     }
 
     #[test]
