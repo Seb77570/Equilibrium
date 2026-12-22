@@ -220,6 +220,7 @@ export default function SettingsView() {
               <br />• <strong>projects.json</strong>: Your added projects and their metadata.
               <br />• <strong>dashboard.json</strong>: Section names, colors, and project order.
               <br />• <strong>todos.json</strong>: Your per-project to-do lists.
+              <br />• <strong>checks.json</strong>: Your reminders of things to check.
             </p>
             <p className="text-xs text-white/40 leading-relaxed pt-1">
               They live in your user data folder — outside the install directory — so
