@@ -312,6 +312,8 @@ function PanelRow({
         compact
         onStep={onStep}
         onColorMenu={setColorMenu}
+        toPush={todo.to_push}
+        onToggleToPush={() => void useTodoStore.getState().toggleToPush(todo.id)}
       />
 
       {colorMenu && (

@@ -784,7 +784,14 @@ function TodoRow({
       {dragHandle ?? <span className="w-4" />}
 
       {/* Up and down: the task's step, moved by hand in either direction. */}
-      <StepArrows status={todo.status} color={todo.color} onStep={onStep} onColorMenu={setColorMenu} />
+      <StepArrows
+        status={todo.status}
+        color={todo.color}
+        onStep={onStep}
+        onColorMenu={setColorMenu}
+        toPush={todo.to_push}
+        onToggleToPush={() => void useTodoStore.getState().toggleToPush(todo.id)}
+      />
 
       {colorMenu && (
         <TodoColorMenu

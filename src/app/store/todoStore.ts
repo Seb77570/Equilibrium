@@ -63,6 +63,8 @@ export interface Todo {
   order: number;
   /** Colour label from the tab palette, used to group tasks. null/absent = none. */
   color?: TodoColor | null;
+  /** Ticked in To report: done, but still waiting to be pushed. */
+  to_push?: boolean;
 }
 
 /** The work is over, announced or not. */
@@ -109,6 +111,8 @@ interface TodoState {
   step: (id: string, direction: 1 | -1) => Promise<void>;
   setText: (id: string, text: string) => Promise<void>;
   togglePriority: (id: string) => Promise<void>;
+  /** Ticks or unticks "To push" (shown in To report only). */
+  toggleToPush: (id: string) => Promise<void>;
   /** Colour label, or null to clear it. */
   setColor: (id: string, color: TodoColor | null) => Promise<void>;
   move: (id: string, projectPath: string) => Promise<void>;
@@ -270,6 +274,18 @@ export const useTodoStore = create<TodoState>((set, get) => ({
       await persist(next);
     } catch (e) {
       console.error('[todoStore] priority failed:', e);
+    }
+  },
+
+  toggleToPush: async (id) => {
+    const current = get().todos.find((t) => t.id === id);
+    if (!current) return;
+    const next: Todo = { ...current, to_push: !current.to_push, updated_ms: Date.now() };
+    set({ todos: get().todos.map((t) => (t.id === id ? next : t)) });
+    try {
+      await persist(next);
+    } catch (e) {
+      console.error('[todoStore] to push failed:', e);
     }
   },
 

@@ -89,6 +89,10 @@ pub struct Todo {
     /// the default — older lists load unchanged.
     #[serde(default)]
     pub color: Option<String>,
+    /// "To push": the work is done but still waits to be pushed. Only shown
+    /// (and set) in the To report step. Absent from older files = false.
+    #[serde(default)]
+    pub to_push: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]

@@ -1,4 +1,4 @@
-import { Circle, CircleDot, FlaskConical, Megaphone, ChevronUp, ChevronDown } from 'lucide-react';
+import { Circle, CircleDot, FlaskConical, Megaphone, ChevronUp, ChevronDown, Check } from 'lucide-react';
 import { nextStatus, previousStatus, STATUS_LABEL } from '@/app/store/todoStore';
 import type { TodoStatus, TodoColor } from '@/app/store/todoStore';
 import { todoTextClass } from './todoColors';
@@ -90,6 +90,8 @@ export function StepArrows({
   compact,
   onStep,
   onColorMenu,
+  toPush,
+  onToggleToPush,
 }: {
   status: TodoStatus;
   color?: TodoColor | null;
@@ -97,6 +99,9 @@ export function StepArrows({
   compact?: boolean;
   onStep: (direction: 1 | -1) => void;
   onColorMenu: (position: { top: number; left: number }) => void;
+  /** "To push" box under the arrows, in To report only. */
+  toPush?: boolean;
+  onToggleToPush?: () => void;
 }) {
   const back = previousStatus(status);
   const forward = nextStatus(status);
@@ -130,11 +135,28 @@ export function StepArrows({
     </button>
   );
 
-  return (
+  const arrows = (
     // Compact (the workspace panel): one above the other, to spare width.
     <div className={`flex items-center gap-0.5 shrink-0 ${compact ? 'flex-col mt-[2px]' : ''}`}>
       {button(-1, back)}
       {button(1, forward)}
+    </div>
+  );
+  if (status !== 'done' || !onToggleToPush) return arrows;
+
+  // To report only: ticked = still to push; unticked = pushed.
+  return (
+    <div className="flex flex-col items-center gap-0.5 shrink-0">
+      {arrows}
+      <button
+        onClick={onToggleToPush}
+        title={toPush ? 'To push (click when pushed)' : 'Pushed (click to mark: to push)'}
+        className={`${box} shrink-0 rounded border flex items-center justify-center transition-colors ${
+          toPush ? 'border-amber-400/80 bg-amber-400/20 text-amber-300' : 'border-white/20 text-transparent hover:border-white/60'
+        }`}
+      >
+        <Check size={icon} strokeWidth={3} />
+      </button>
     </div>
   );
 }
