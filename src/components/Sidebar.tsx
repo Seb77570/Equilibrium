@@ -1,4 +1,4 @@
-import { LayoutDashboard, FolderClosed, Github, Globe, Terminal, Plus, X, ListTodo, ChevronDown, ChevronRight, ChevronUp, History, Sparkles, Clock, Pause, NotebookPen, GitBranch, GripVertical } from "lucide-react";
+import { LayoutDashboard, FolderClosed, Github, Globe, Terminal, Plus, X, ListTodo, ChevronDown, ChevronRight, ChevronUp, History, Sparkles, Clock, Pause, NotebookPen, SearchCheck, GitBranch, GripVertical } from "lucide-react";
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -26,6 +26,7 @@ import EditShortcutButton from './EditShortcutButton';
 import { flashClick } from '@/lib/clickFlash';
 import { ProjectAlias, PROJECTS_CHANGED, aliasTarget, openAlias, removeProjectAlias } from '@/lib/aliases';
 import { usePortStore } from '@/app/store/portStore';
+import { useCheckStore, useChecks, isDue } from '@/app/store/checkStore';
 
 /** The line between two groups of a workspace's rail. Inset from the rail's
  *  own left border so the two never touch and read as one bent line. */
@@ -154,6 +155,8 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
+  useChecks();
+  const checksDue = useCheckStore((s) => s.checks.filter((c) => isDue(c, s.now)).length);
   const moveWorkspace = useWorkspaceStore((s) => s.moveWorkspace);
   // A small move first, so a plain click on the grip stays a click.
   const dragSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
@@ -399,6 +402,13 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
             label="Notes"
             active={activeView === 'notes'}
             onClick={() => onNavigate('notes')}
+          />
+          <NavItem
+            icon={<SearchCheck size={20} />}
+            label="Checks"
+            badge={checksDue}
+            active={activeView === 'checks'}
+            onClick={() => onNavigate('checks')}
           />
         </div>
 
@@ -979,7 +989,7 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
   );
 }
 
-function NavItem({ icon, label, active = false, onClick }: { icon: React.ReactNode, label: string, active?: boolean, onClick?: () => void }) {
+function NavItem({ icon, label, active = false, badge = 0, onClick }: { icon: React.ReactNode, label: string, active?: boolean, badge?: number, onClick?: () => void }) {
   return (
     <div
       onClick={onClick}
@@ -992,6 +1002,11 @@ function NavItem({ icon, label, active = false, onClick }: { icon: React.ReactNo
       {active && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-alive" />}
       {icon}
       <span className="font-medium text-sm">{label}</span>
+      {badge > 0 && (
+        <span className="!ml-auto min-w-[18px] h-[18px] px-1.5 rounded-full bg-amber-400 text-[10px] font-bold leading-[18px] text-black text-center tabular-nums">
+          {badge}
+        </span>
+      )}
     </div>
   );
 }

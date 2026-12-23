@@ -3,17 +3,19 @@ import { useState, useRef } from 'react';
 import { useWorkspaceStore, PanelKind } from '@/app/store/workspaceStore';
 import { useTodoStore, useTodos } from '@/app/store/todoStore';
 import { useNoteStore, useNotes, noteHasContent } from '@/app/store/noteStore';
-import { Terminal, FolderTree, ListTodo, NotebookPen } from 'lucide-react';
+import { useCheckStore, useChecks, isDue } from '@/app/store/checkStore';
+import { Terminal, FolderTree, ListTodo, NotebookPen, SearchCheck } from 'lucide-react';
 import SplitLayout from './SplitLayout';
 import FileExplorer from './FileExplorer';
 import WorkspaceTodo from './WorkspaceTodo';
 import WorkspaceNotes from './WorkspaceNotes';
+import WorkspaceChecks from './WorkspaceChecks';
 
 // Docked side panels. Several can be open at once: they stack top to bottom
 // in one column, in button order. The column's width is dragged from its left
 // edge and stored per panel kind; the terminal always keeps TERMINAL_MIN.
-const PANEL_ORDER: PanelKind[] = ['files', 'todo', 'notes'];
-const PANEL_DEFAULT: Record<PanelKind, number> = { files: 288, todo: 288, notes: 460 };
+const PANEL_ORDER: PanelKind[] = ['files', 'todo', 'notes', 'checks'];
+const PANEL_DEFAULT: Record<PanelKind, number> = { files: 288, todo: 288, notes: 460, checks: 320 };
 const PANEL_MIN = 220;
 const TERMINAL_MIN = 320;
 // Stacked panels share the column's height by weight; the line between two
@@ -133,6 +135,12 @@ export default function WorkspaceView() {
     projectPath ? noteHasContent(s.notes[projectPath]?.html ?? '') : false
   );
 
+  // Count on the checks button: how many of this project's are due.
+  useChecks();
+  const checksDue = useCheckStore(
+    (s) => s.checks.filter((c) => c.project_path === projectPath && isDue(c, s.now)).length
+  );
+
   if (!activeWorkspace) {
     return (
       <div className="flex-1 flex items-center justify-center bg-[#0f1016]">
@@ -165,7 +173,7 @@ export default function WorkspaceView() {
         />
       </div>
 
-      {/* Panel toggles: files, to-do, note. Always in the same spot at the top
+      {/* Panel toggles: files, to-do, note, checks. Always in the same spot at the top
           right, beside the window fullscreen toggle: over the tab strip when
           no panel is open, over the panel column's top strip otherwise. Only
           shown when the workspace is bound to a project path on disk. */}
@@ -206,6 +214,18 @@ export default function WorkspaceView() {
             <NotebookPen size={15} />
             {hasNote && (
               <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-brand" />
+            )}
+          </button>
+          <button
+            onClick={() => togglePanel('checks')}
+            title={isOpen('checks') ? 'Hide checks' : checksDue > 0 ? `${checksDue} to check` : 'Show checks'}
+            className={toggleClass(isOpen('checks'))}
+          >
+            <SearchCheck size={15} />
+            {checksDue > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-amber-400 text-[9px] font-bold leading-[14px] text-black tabular-nums">
+                {checksDue}
+              </span>
             )}
           </button>
         </div>
@@ -252,6 +272,9 @@ export default function WorkspaceView() {
               )}
               {k === 'notes' && (
                 <WorkspaceNotes projectPath={path} workspaceId={activeWorkspace.id} onClose={() => closePanel('notes')} />
+              )}
+              {k === 'checks' && (
+                <WorkspaceChecks projectPath={path} workspaceId={activeWorkspace.id} onClose={() => closePanel('checks')} />
               )}
             </div>
           ))}

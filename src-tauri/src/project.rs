@@ -396,6 +396,7 @@ pub async fn remove_project(app: AppHandle, path: String) -> Result<(), String> 
     // Forgetting a project must not silently destroy its to-do list: the
     // tasks are detached into the Inbox so they stay visible and recoverable.
     crate::todos::orphan_project_todos(&app, &path);
+    crate::checks::orphan_project_checks(&app, &path);
     write_registry(&app, &projects)
 }
 

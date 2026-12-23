@@ -38,7 +38,7 @@ export type TabType = 'terminal' | 'browser' | 'ai-dashboard';
 export type TabColor = 'default' | 'green' | 'red' | 'pink' | 'blue' | 'orange' | 'purple' | 'cyan';
 
 // The workspace view's docked side panels.
-export type PanelKind = 'files' | 'todo' | 'notes';
+export type PanelKind = 'files' | 'todo' | 'notes' | 'checks';
 
 export interface TabConfig {
   id: string;

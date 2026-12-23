@@ -248,12 +248,12 @@ export default function TabPane({ paneId, tabIds, activeTabId, workspaceId, meta
       {/* The right padding keeps the tabs and the + button clear of what floats
           over its right end: the window FullscreenToggle (fixed top-2
           right-2), the QuotaPill just left of it (fixed, right 42→114px)
-          and, in a project workspace, the files / to-do / notes toggles
-          (WorkspaceView, absolute top-2 right-[118px], ~95px wide). Once a
+          and, in a project workspace, the files / to-do / notes / checks toggles
+          (WorkspaceView, absolute top-2 right-[118px], ~128px wide). Once a
           side panel is open, all of those sit over the panel column instead,
           so the strip needs no reserve. */}
       <div className={`flex items-center bg-[#16161a] border-b border-white/5 h-9 shrink-0 ${
-        !metadata?.projectPath ? 'pr-[118px]' : panelsOpen ? 'pr-1' : 'pr-[222px]'
+        !metadata?.projectPath ? 'pr-[118px]' : panelsOpen ? 'pr-1' : 'pr-[255px]'
       }`}>
         {/* Zones: AI conversations | terminals | browsers, each scrolling on
             its own. mr-3 keeps the last zone off the buttons on the right. */}
