@@ -79,6 +79,7 @@ pub fn run() {
             project::show_in_folder,
             project::save_project_config,
             project::save_clipboard_image,
+            project::save_todo_image,
             desktop::read_clipboard_paste,
             desktop::save_dropped_file,
             project::add_project_alias,

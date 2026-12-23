@@ -1,5 +1,6 @@
 'use client';
 
+import { pasteImageAsLink } from '@/lib/todoImagePaste';
 import { LinkText } from './LinkText';
 import { STATUS_STEPS, STEP_HEADING, StepArrows, statusAccent, useFoldedSteps } from './todoStatus';
 import { useFlipMove } from './useFlipMove';
@@ -407,6 +408,7 @@ export default function TodoView() {
                 ref={inputRef}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
+                onPaste={pasteImageAsLink}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') submit();
                   if (e.key === 'Escape') setDraft('');
@@ -808,6 +810,7 @@ function TodoRow({
           autoFocus
           value={value}
           onChange={(e) => setValue(e.target.value)}
+          onPaste={pasteImageAsLink}
           onBlur={() => onEndEdit(value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') onEndEdit(value);

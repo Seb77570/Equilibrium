@@ -1,5 +1,6 @@
 'use client';
 
+import { pasteImageAsLink } from '@/lib/todoImagePaste';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LinkText } from '../LinkText';
 import type { LinkTarget } from '@/lib/links';
@@ -139,6 +140,7 @@ export default function WorkspaceTodo({
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={pasteImageAsLink}
             onKeyDown={(e) => {
               if (e.key === 'Enter') submit();
               if (e.key === 'Escape') setDraft('');
@@ -414,6 +416,7 @@ function EditBox({
       rows={1}
       value={value}
       onChange={(e) => onChange(e.target.value)}
+      onPaste={pasteImageAsLink}
       // Caret at the end, like the input it replaces.
       onFocus={(e) => {
         const n = e.currentTarget.value.length;

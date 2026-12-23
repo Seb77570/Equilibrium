@@ -869,6 +869,32 @@ pub async fn save_clipboard_image(bytes: Vec<u8>, ext: String) -> Result<String,
     Ok(full.to_string_lossy().to_string())
 }
 
+/// A screenshot pasted into a to-do. Unlike terminal pastes (temp folder,
+/// cleaned at startup), a task keeps its link for weeks, so the image goes to
+/// Documents\Equilibrium captures\ and is never cleaned. Returns a
+/// file:/// URL, which the to-do list shows as a link that opens the image.
+#[tauri::command]
+pub async fn save_todo_image(app: AppHandle, bytes: Vec<u8>, ext: String) -> Result<String, String> {
+    let extension: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(5).collect();
+    let extension = if extension.is_empty() { "png".to_string() } else { extension };
+    let dir = app
+        .path()
+        .document_dir()
+        .map_err(|e| e.to_string())?
+        .join("Equilibrium captures");
+    fs::create_dir_all(&dir).map_err(|e| format!("create captures folder failed: {e}"))?;
+    let short = uuid::Uuid::new_v4().simple().to_string();
+    let full = dir.join(format!("capture-{}.{}", &short[..8], extension));
+    fs::write(&full, &bytes).map_err(|e| format!("write image failed: {e}"))?;
+    Ok(file_url_of(&full))
+}
+
+/// `C:\Users\me\Documents\a b.png` → `file:///C:/Users/me/Documents/a%20b.png`.
+fn file_url_of(path: &Path) -> String {
+    let p = path.to_string_lossy().replace('\\', "/").replace(' ', "%20");
+    format!("file:///{}", p.trim_start_matches('/'))
+}
+
 /// Current branch of the repo at `path`, read straight from `.git/HEAD`.
 ///
 /// No subprocess: HEAD is a ~30 byte text file, so this is cheap enough to
@@ -1499,6 +1525,15 @@ services:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_capture_becomes_a_file_link() {
+        let path = Path::new(r"C:\Users\me\Documents\Equilibrium captures\capture-1a2b3c4d.png");
+        assert_eq!(
+            file_url_of(path),
+            "file:///C:/Users/me/Documents/Equilibrium%20captures/capture-1a2b3c4d.png"
+        );
+    }
 
     #[test]
     fn a_save_keeps_the_previous_whole_version() {
