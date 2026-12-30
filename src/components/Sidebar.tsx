@@ -1,4 +1,4 @@
-import { LayoutDashboard, FolderClosed, Github, Globe, Terminal, Plus, X, ListTodo, ChevronDown, ChevronRight, ChevronUp, History, Sparkles, Clock, Pause, NotebookPen, SearchCheck, GitBranch, GripVertical } from "lucide-react";
+import { LayoutDashboard, FolderClosed, Github, Globe, Terminal, Plus, X, ListTodo, ChevronDown, ChevronRight, ChevronUp, History, Sparkles, Clock, Pause, NotebookPen, SearchCheck, Layers, GitBranch, GripVertical } from "lucide-react";
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -409,6 +409,12 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
             badge={checksDue}
             active={activeView === 'checks'}
             onClick={() => onNavigate('checks')}
+          />
+          <NavItem
+            icon={<Layers size={20} />}
+            label="Artifacts"
+            active={activeView === 'artifacts'}
+            onClick={() => onNavigate('artifacts')}
           />
         </div>
 

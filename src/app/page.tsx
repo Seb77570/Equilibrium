@@ -8,6 +8,7 @@ import SettingsView from "@/components/SettingsView";
 import TodoView from "@/components/TodoView";
 import NotesView from "@/components/NotesView";
 import ChecksView from "@/components/ChecksView";
+import ArtifactsView from "@/components/ArtifactsView";
 import TimeView from "@/components/TimeView";
 import WorkspaceView from "@/components/Workspace/WorkspaceView";
 import PortMonitor from "@/components/PortMonitor";
@@ -471,6 +472,9 @@ function MainDashboard() {
 
         <div className={`absolute inset-0 p-8 overflow-y-auto transition-opacity duration-300 ${activeView === 'checks' ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}>
           <ChecksView />
+        </div>
+        <div className={`absolute inset-0 p-8 overflow-y-auto transition-opacity duration-300 ${activeView === 'artifacts' ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}>
+          <ArtifactsView />
         </div>
 
         <div className={`absolute inset-0 p-8 overflow-y-auto transition-opacity duration-300 ${activeView === 'time' ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}>

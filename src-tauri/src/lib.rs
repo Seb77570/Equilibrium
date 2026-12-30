@@ -5,6 +5,7 @@ mod claude_sessions;
 mod time_tracking;
 mod todos;
 mod notes;
+mod artifacts;
 mod checks;
 mod ports;
 mod desktop;
@@ -132,6 +133,7 @@ pub fn run() {
             checks::checks_get_all,
             checks::check_save,
             checks::check_delete,
+            artifacts::artifacts_get,
             ports::list_listening_ports,
             ports::kill_port,
             ports::start_server,
