@@ -222,6 +222,9 @@ fn parse_session_file(path: &Path) -> Option<SessionMeta> {
     let mut title: Option<String> = None;
     let mut last_activity: Option<String> = None;
     let mut git_branch: Option<String> = None;
+    // The last `/rename`: Claude writes it into the transcript too (and
+    // repeats it now and then, so it stays in the tail).
+    let mut custom_title: Option<String> = None;
 
     // Scan the tail: the most recent ai-title, last timestamp, git branch.
     for line in tail.lines() {
@@ -233,6 +236,13 @@ fn parse_session_file(path: &Path) -> Option<SessionMeta> {
             Ok(v) => v,
             Err(_) => continue,
         };
+        if v["type"] == "custom-title" {
+            if let Some(t) = v["customTitle"].as_str() {
+                if !t.trim().is_empty() {
+                    custom_title = Some(t.trim().to_string());
+                }
+            }
+        }
         if v["type"] == "ai-title" {
             if let Some(t) = v["aiTitle"].as_str() {
                 title = Some(t.to_string());
@@ -278,7 +288,9 @@ fn parse_session_file(path: &Path) -> Option<SessionMeta> {
         session_id,
         title: sanitize_title(&title.unwrap_or_default()),
         label: None, // filled in by the caller from the labels store
-        claude_name: None, // filled in by the caller from the sessions/ scan
+        // The transcript's own record of `/rename`; the caller falls back to
+        // the sessions/ scan when there is none.
+        claude_name: custom_title,
         last_activity,
         git_branch,
         mtime,
@@ -313,7 +325,9 @@ pub async fn list_claude_sessions(
         }
         if let Some(mut meta) = parse_session_file(&path) {
             meta.label = labels.get(&meta.session_id).cloned();
-            meta.claude_name = claude_names.get(&meta.session_id).cloned();
+            if meta.claude_name.is_none() {
+                meta.claude_name = claude_names.get(&meta.session_id).cloned();
+            }
             out.push(meta);
         }
     }
@@ -369,6 +383,36 @@ pub async fn read_session_title(
         None => return Ok(None),
     };
     meta.label = read_labels(&app).get(&session_id).cloned();
-    meta.claude_name = read_session_names().remove(&session_id);
+    if meta.claude_name.is_none() {
+        meta.claude_name = read_session_names().remove(&session_id);
+    }
     Ok(Some(meta))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_rename_in_the_transcript_is_the_name() {
+        let dir = std::env::temp_dir().join(format!("eq-rename-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("abc.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","message":{"content":"hello"}}"#, "\n",
+                r#"{"type":"custom-title","customTitle":"3. MN-Ichat","sessionId":"abc"}"#, "\n",
+                r#"{"type":"ai-title","aiTitle":"Some title"}"#, "\n",
+                r#"{"type":"custom-title","customTitle":"Automation","sessionId":"abc"}"#, "\n",
+            ),
+        )
+        .unwrap();
+        let meta = parse_session_file(&path).unwrap();
+        assert_eq!(meta.claude_name.as_deref(), Some("Automation"));
+        assert_eq!(meta.title, "Some title");
+        fs::write(&path, r#"{"type":"user","message":{"content":"hello"}}"#).unwrap();
+        assert!(parse_session_file(&path).unwrap().claude_name.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

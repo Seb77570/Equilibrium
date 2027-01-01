@@ -374,8 +374,9 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
           shrink below its content and the overflow-y-auto below never
           gets a bounded height to scroll inside. */}
       <nav className="flex-1 min-h-0 flex flex-col gap-6">
-        {/* Main Nav */}
-        <div className="space-y-0.5">
+        {/* Main Nav: icons only, side by side, wrapping to the sidebar's
+            width; the name shows on hover. */}
+        <div className="flex flex-wrap gap-1 px-2">
           <NavItem
             icon={<LayoutDashboard size={20} />}
             label="Dashboard"
@@ -997,23 +998,25 @@ export default function Sidebar({ activeView, onNavigate }: SidebarProps) {
 
 function NavItem({ icon, label, active = false, badge = 0, onClick }: { icon: React.ReactNode, label: string, active?: boolean, badge?: number, onClick?: () => void }) {
   return (
-    <div
+    <button
+      type="button"
       onClick={onClick}
+      title={badge > 0 ? `${label} (${badge})` : label}
+      aria-label={label}
       className={`
-      relative flex items-center space-x-3 px-4 py-2 rounded-lg transition-all duration-200 cursor-pointer
+      relative flex items-center justify-center w-10 h-10 rounded-lg transition-all duration-200 cursor-pointer
       ${active
         ? "bg-surface-raised text-ink"
         : "text-ink-dim hover:text-ink hover:bg-surface-raised"}
     `}>
-      {active && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-alive" />}
+      {active && <span className="absolute left-2 right-2 bottom-0.5 h-[3px] rounded-full bg-alive" />}
       {icon}
-      <span className="font-medium text-sm">{label}</span>
       {badge > 0 && (
-        <span className="!ml-auto min-w-[18px] h-[18px] px-1.5 rounded-full bg-amber-400 text-[10px] font-bold leading-[18px] text-black text-center tabular-nums">
+        <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-400 text-[9px] font-bold leading-[16px] text-black text-center tabular-nums">
           {badge}
         </span>
       )}
-    </div>
+    </button>
   );
 }
 
